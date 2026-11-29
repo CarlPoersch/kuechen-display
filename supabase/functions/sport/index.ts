@@ -59,7 +59,7 @@ async function cached<T>(key: string, ms: number, load: () => Promise<T>): Promi
     return val;
   } catch (e) {
     failedAt.set(key, Date.now());
-    console.error("Quelle fehlgeschlagen:", key, String(e));
+    if (!String(e).includes(PAUSED)) console.error("Quelle fehlgeschlagen:", key, String(e));
     return hit ? (hit.val as T) : null;
   }
 }
@@ -71,9 +71,20 @@ async function slot<T>(f: () => Promise<T>): Promise<T> {
   running++;
   try { return await f(); } finally { running--; waiting.shift()?.(); }
 }
+// Notbremse: Antwortet ESPN einmal mit 403/429, 10 Minuten gar keine ESPN-Abrufe (letzter Stand bleibt).
+// Vorher klopfte jede Abfrage weiter an und hielt die Sperre am Laufen (29.11., 17:00–17:29).
+let espnPause = 0;
+const PAUSED = "ESPN-Pause";
 async function getJson(url: string) {
+  const espn = url.includes("espn.com");
+  if (espn && Date.now() < espnPause) throw new Error(PAUSED);
   return await slot(async () => {
+    if (espn && Date.now() < espnPause) throw new Error(PAUSED);
     const r = await fetch(url, { headers: UA });
+    if (espn && (r.status === 403 || r.status === 429)) {
+      if (Date.now() >= espnPause) console.error("ESPN sperrt (HTTP " + r.status + ") – 10 min Pause");
+      espnPause = Date.now() + 600_000;
+    }
     if (!r.ok) throw new Error("HTTP " + r.status + " " + url);
     return await r.json();
   });
@@ -211,7 +222,7 @@ async function espnTeams(id: string): Promise<Match[]> {
   const today = ymd(new Date(now));
   const days = [-1, 0, 1, 2, 3, 4, 5, 6].map((d) => ymd(new Date(now + d * 24 * 3600_000)));
   const pages = await Promise.all(days.map((d) =>
-    cached("e:" + id + ":" + d, d <= today ? 20_000 : 600_000, () => getJson(ESPN + id + "/scoreboard?limit=100&dates=" + d))));
+    cached("e:" + id + ":" + d, d < today ? 600_000 : d === today ? 45_000 : 1_800_000, () => getJson(ESPN + id + "/scoreboard?limit=100&dates=" + d))));
   const seen = new Set<string>();
   const events = pages.flatMap((p: any) => p?.events ?? []).filter((ev: any) => !seen.has(ev.id) && seen.add(ev.id));
   const clubs = sport === "fb" ? await germanClubIds() : new Set<string>();

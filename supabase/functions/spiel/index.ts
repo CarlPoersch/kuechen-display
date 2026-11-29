@@ -51,12 +51,22 @@ async function cached<T>(key: string, ms: number, load: () => Promise<T>): Promi
     cache.set(key, { at: Date.now(), val });
     return val;
   } catch (e) {
-    console.error("Quelle fehlgeschlagen:", key, String(e));
+    if (!String(e).includes(PAUSED)) console.error("Quelle fehlgeschlagen:", key, String(e));
     return hit ? (hit.val as T) : null;
   }
 }
+// Notbremse: Antwortet ESPN einmal mit 403/429, 10 Minuten gar keine ESPN-Abrufe (letzter Stand bleibt).
+// Vorher klopfte jede Abfrage weiter an und hielt die Sperre am Laufen (29.11., 17:00–17:29).
+let espnPause = 0;
+const PAUSED = "ESPN-Pause";
 async function getJson(url: string) {
+  const espn = url.includes("espn.com");
+  if (espn && Date.now() < espnPause) throw new Error(PAUSED);
   const r = await fetch(url, { headers: UA });
+  if (espn && (r.status === 403 || r.status === 429)) {
+    if (Date.now() >= espnPause) console.error("ESPN sperrt (HTTP " + r.status + ") – 10 min Pause");
+    espnPause = Date.now() + 600_000;
+  }
   if (!r.ok) throw new Error("HTTP " + r.status + " " + url);
   return await r.json();
 }
@@ -398,7 +408,7 @@ async function day(l: string, d: string, name: string) {
   }
   const kind = l.split("/")[0], sport = ESPN_SPORT[kind];
   if (!sport || !/^[a-z]+\/[a-z0-9_.]+$/.test(l)) return { at: new Date().toISOString(), matches: [] };
-  const ttl = past ? 24 * 3600_000 : d === ymd(new Date()) ? 30_000 : 10 * 60_000;
+  const ttl = past ? 24 * 3600_000 : d === ymd(new Date()) ? 45_000 : 30 * 60_000;
   const j: any = await cached("day:" + l + ":" + d, ttl, () => getJson(ESPN + l + "/scoreboard?limit=100&dates=" + d));
   const out: DayMatch[] = [];
   for (const ev of j?.events ?? []) {
