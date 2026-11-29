@@ -4,6 +4,7 @@
 //   GET .../spiel/table?l=soccer/ger.1        Tabelle bzw. Gruppen, Zonen, Form je Team
 //   GET .../spiel/teams?l=soccer/ger.1        Wappen je Team (auch hw/<liga>)
 //   GET .../spiel/day?l=&d=YYYYMMDD&n=         Spiele eines Tages · GET .../spiel/h2h?l=&a=&b=  H2H
+//   GET .../spiel/days?l=a,b,c&d=YYYYMMDD      Spiele eines Tages in mehreren Wettbewerben (max. 4 Abrufe gleichzeitig)
 // Quelle: ESPN. feeds/match bleibt für ältere App-Versionen unverändert.
 // Design: docs/specs/2026-11-28-sport-spielseite-design.md
 // ============================================================
@@ -364,9 +365,11 @@ async function hwGames(path: string): Promise<HwGame[]> {
     cached("hwplan:" + path, 10 * 60_000, () => getText(HW + path + "/spielplan")),
     cached("hwres:" + path, 60_000, () => getText(HW + path + "/ergebnisse")),
   ]);
+  const live = await cached("hwlive", 20_000, () => getText(HW + "eishockey-liveticker"));
   const games = new Map<string, HwGame>();
   for (const g of parseHw(plan ?? "")) games.set(g.gid, g);
   for (const g of parseHw(res ?? "")) games.set(g.gid, { ...games.get(g.gid), ...g });
+  for (const g of parseHw(live ?? "")) if (g.lg === path && (g.live || games.has(g.gid))) games.set(g.gid, { ...games.get(g.gid), ...g });
   return [...games.values()];
 }
 
@@ -395,7 +398,8 @@ async function day(l: string, d: string, name: string) {
   }
   const kind = l.split("/")[0], sport = ESPN_SPORT[kind];
   if (!sport || !/^[a-z]+\/[a-z0-9_.]+$/.test(l)) return { at: new Date().toISOString(), matches: [] };
-  const j: any = await cached("day:" + l + ":" + d, past ? 24 * 3600_000 : 60_000, () => getJson(ESPN + l + "/scoreboard?limit=100&dates=" + d));
+  const ttl = past ? 24 * 3600_000 : d === ymd(new Date()) ? 30_000 : 10 * 60_000;
+  const j: any = await cached("day:" + l + ":" + d, ttl, () => getJson(ESPN + l + "/scoreboard?limit=100&dates=" + d));
   const out: DayMatch[] = [];
   for (const ev of j?.events ?? []) {
     const c = ev.competitions?.[0];
@@ -414,6 +418,29 @@ async function day(l: string, d: string, name: string) {
       lg: sport === "fb" ? l.split("/")[1] : l, eid: String(ev.id), venue: c.venue?.fullName, a: side(home), b: side(away), L: l });
   }
   return { at: new Date().toISOString(), matches: out };
+}
+
+/// Höchstens n Abrufe gleichzeitig – ESPN sperrt sonst mit HTTP 403 (29.11.: ~200 parallele Abrufe bei „Alle Sportarten“)
+async function pool<T>(items: string[], n: number, f: (x: string) => Promise<T>): Promise<T[]> {
+  const out: T[] = new Array(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (i < items.length) { const k = i++; out[k] = await f(items[k]); }
+  }));
+  return out;
+}
+
+/// Spiele eines Tages in mehreren Wettbewerben. US-Sport zusätzlich mit dem Vortag (ESPN zählt nach US-Zeit,
+/// Spiele nach Mitternacht deutscher Zeit stehen dort am Vortag) – die App filtert nach deutschem Datum.
+async function days(ls: string[], d: string) {
+  const prev = ymd(new Date(Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8)) - 24 * 3600_000));
+  const jobs = ls.slice(0, 40).flatMap((l) => l.startsWith("soccer/") || l.startsWith("hw/") ? [l + "|" + d] : [l + "|" + d, l + "|" + prev]);
+  const lists = await pool(jobs, 4, (job) => {
+    const [l, day1] = job.split("|");
+    return day(l, day1, "").then((r) => r.matches).catch(() => [] as DayMatch[]);
+  });
+  const seen = new Set<string>();
+  return { at: new Date().toISOString(), matches: lists.flat().filter((m) => !seen.has(m.id) && seen.add(m.id)) };
 }
 
 type H2HGame = { id?: string; date: string; h: Side; a: Side; comp?: string };
@@ -482,7 +509,7 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   const url = new URL(req.url);
   const what = url.pathname.split("/").filter(Boolean).pop() ?? "";
-  if (!["match", "table", "teams", "day", "h2h"].includes(what)) return new Response("Unbekannte Abfrage", { status: 404, headers: cors });
+  if (!["match", "table", "teams", "day", "days", "h2h"].includes(what)) return new Response("Unbekannte Abfrage", { status: 404, headers: cors });
   if (!(await keyOk(req.headers.get("x-kueche-key"))) && !(await userOk(req.headers.get("authorization")))) {
     return new Response("Kein Zugang", { status: 401, headers: cors });
   }
@@ -492,6 +519,7 @@ Deno.serve(async (req) => {
     body = what === "match" ? await match(q.get("lg") ?? "", q.get("id") ?? "")
       : what === "teams" ? await teamLogos(q.get("l") ?? "")
       : what === "day" ? await day(q.get("l") ?? "", q.get("d") ?? "", q.get("n") ?? "")
+      : what === "days" ? await days((q.get("l") ?? "").split(",").filter(Boolean), q.get("d") ?? "")
       : what === "h2h" ? await h2h(q.get("l") ?? "", q.get("a") ?? "", q.get("b") ?? "")
       : (q.get("l") ?? "").startsWith("hw/") ? await hwTable(q.get("l") ?? "")
       : await table(q.get("l") ?? "");
