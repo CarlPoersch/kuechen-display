@@ -2,6 +2,7 @@
 // Edge Function "spiel": Spielseite und Tabellen für Hubert (Fußball).
 //   GET .../spiel/match?lg=ger.1&id=<spiel>   Tore, Karten, Statistik, Aufstellung mit Positionen
 //   GET .../spiel/table?l=soccer/ger.1        Tabelle bzw. Gruppen, Zonen, Form je Team
+//   GET .../spiel/teams?l=soccer/ger.1        Wappen je Team (auch hw/<liga>)
 // Quelle: ESPN. feeds/match bleibt für ältere App-Versionen unverändert.
 // Design: docs/specs/2026-11-28-sport-spielseite-design.md
 // ============================================================
@@ -245,18 +246,75 @@ async function match(lg: string, id: string) {
 }
 
 // ============================================================
+// WAPPEN: je Team-ID die Bild-Adresse
+//   GET .../spiel/teams?l=soccer/ger.1   (ESPN)
+//   GET .../spiel/teams?l=hw/oberliga    (HockeyWeb; Team-ID = voller Name wie im Spielplan)
+// ============================================================
+const HW = "https://www.hockeyweb.de/";
+const absUrl = (src: string) => src.startsWith("http") ? src : src.startsWith("//") ? "https:" + src : HW + src.replace(/^\//, "");
+function unhtml(s: string) {
+  return s.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim();
+}
+async function getText(url: string) {
+  const r = await fetch(url, { headers: UA });
+  if (!r.ok) throw new Error("HTTP " + r.status + " " + url);
+  return await r.text();
+}
+
+async function hwLogos(path: string): Promise<Record<string, string>> {
+  const html: string = (await cached("hwplan:" + path, 6 * 3600_000, () => getText(HW + path + "/spielplan"))) ?? "";
+  const out: Record<string, string> = {};
+  const starts = [...html.matchAll(/<div class="gamePlanGame/g)].map((m) => m.index!);
+  starts.forEach((st, i) => {
+    const block = html.slice(st, i + 1 < starts.length ? starts[i + 1] : st + 6000);
+    const names = [...block.matchAll(/class="text-wrap[^"]*\blg:block hidden">([^<]*)</g)].map((x) => unhtml(x[1]));
+    const imgs = [...block.matchAll(/<img[^>]+src="([^"]+)"/g)].map((x) => absUrl(unhtml(x[1])))
+      .filter((u) => !/sprite|icon|flag|placeholder/i.test(u));
+    if (names.length >= 2 && imgs.length >= 2) { out[names[0]] ??= imgs[0]; out[names[1]] ??= imgs[1]; }
+  });
+  // Prüfung für die Planung (Selber Wölfe): was HockeyWeb zur Liga noch liefert – steht in den Funktions-Logs
+  if (!cache.has("hwdiag:" + path)) {
+    cache.set("hwdiag:" + path, { at: Date.now(), val: true });
+    const sample = [...html.matchAll(/<img[^>]+src="([^"]+)"/g)].slice(0, 6).map((x) => x[1]);
+    const links = [...new Set([...html.matchAll(/href="(\/[^"#?]*(?:tabelle|statistik|scorer|torjaeger|kader)[^"#?]*)"/gi)].map((x) => x[1]))].slice(0, 12);
+    const tries: string[] = [];
+    for (const sub of ["tabelle", "tabellen", "statistik"]) {
+      try { const r = await fetch(HW + path + "/" + sub, { headers: UA }); tries.push(sub + "=" + r.status + "/" + (await r.text()).length); }
+      catch (e) { tries.push(sub + "=" + String(e)); }
+    }
+    console.log("HWDIAG", JSON.stringify({ path, logos: Object.keys(out).length, sample, links, tries }));
+  }
+  return out;
+}
+
+async function teamLogos(l: string): Promise<{ l: string; logos: Record<string, string> }> {
+  if (l.startsWith("hw/")) return { l, logos: await hwLogos(l.slice(3)) };
+  if (!/^[a-z]+\/[a-z0-9_.]+$/.test(l) || l.startsWith("tennis/")) return { l, logos: {} };
+  const j: any = await cached("teams:" + l, 24 * 3600_000, () => getJson(ESPN + l + "/teams?limit=400"));
+  const out: Record<string, string> = {};
+  for (const t of j?.sports?.[0]?.leagues?.[0]?.teams ?? []) {
+    const team = t.team ?? t;
+    const href = team.logos?.[0]?.href;
+    if (team.id && href) out[String(team.id)] = href;
+  }
+  return { l, logos: out };
+}
+
+// ============================================================
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   const url = new URL(req.url);
   const what = url.pathname.split("/").filter(Boolean).pop() ?? "";
-  if (!["match", "table"].includes(what)) return new Response("Unbekannte Abfrage", { status: 404, headers: cors });
+  if (!["match", "table", "teams"].includes(what)) return new Response("Unbekannte Abfrage", { status: 404, headers: cors });
   if (!(await keyOk(req.headers.get("x-kueche-key"))) && !(await userOk(req.headers.get("authorization")))) {
     return new Response("Kein Zugang", { status: 401, headers: cors });
   }
   const q = url.searchParams;
   let body: unknown;
   try {
-    body = what === "match" ? await match(q.get("lg") ?? "", q.get("id") ?? "") : await table(q.get("l") ?? "");
+    body = what === "match" ? await match(q.get("lg") ?? "", q.get("id") ?? "")
+      : what === "teams" ? await teamLogos(q.get("l") ?? "")
+      : await table(q.get("l") ?? "");
   } catch (e) {
     return new Response(JSON.stringify({ error: String(e) }), { status: 400, headers: { ...cors, "Content-Type": "application/json" } });
   }
