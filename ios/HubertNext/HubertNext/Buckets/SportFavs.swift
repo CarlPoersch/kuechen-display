@@ -50,9 +50,9 @@ enum SportFavs {
             }
             store.updateConfig(first.id) { $0["favMerged"] = .bool(true) }
         }
-        let cutoff = Date().addingTimeInterval(-2 * 24 * 3600)
+        // Gemerkte Einzelspiele gibt es nicht mehr – Sterne gelten Mannschaften (Carl, 29.11.)
         let before = list.count
-        list.removeAll { $0.kind == "match" && (Fmt.date($0.sub) ?? .distantPast) < cutoff }
+        list.removeAll { $0.kind == "match" }
         if list.count != before { changed = true }
         if changed || (all.count > 1 && all.dropFirst().contains { SportBucket.follows($0.config).map(\.uid) != list.map(\.uid) }) {
             save(store, list)

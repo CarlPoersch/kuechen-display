@@ -74,3 +74,8 @@ Der Sport-Bucket wird eine eigene, interaktive Sport-App wie Flashscore. Carl fi
 - **Reiter „Alle Spiele“ statt „Spiele“:** wie Flashscore oben ein Filter nach Sportart; gezeigt werden **alle** Wettbewerbe dieser Sportart (nicht nur gefolgte), ein Tag nach dem anderen über die Tagesleiste, gruppiert nach Wettbewerb. Favoriten-Wettbewerbe stehen oben.
 - **Live:** laufende Spiele aller Wettbewerbe der gewählten Sportart.
 - **Favoriten:** nur Favoriten – Teams, **Wettbewerbe** und gemerkte Spiele –, alle Tage untereinander nach Datum und Uhrzeit, je Tag nach Wettbewerb gruppiert. Damit zählen gefolgte Wettbewerbe hier mit (ersetzt die frühere Entscheidung in 8.). Umschalter „Spiele · Verwalten“.
+
+## 12. Zweite Änderung nach Test (Carl, 29.11. nachmittags)
+- **Stern = Mannschaft**, nicht einzelnes Spiel: Der Stern in der Spielzeile öffnet ein Menü „Folgen: Team A / Team B“. Gemerkte Einzelspiele (Typ `match`) werden beim Start entfernt.
+- **Alle Spiele:** Filter „Alle“ (Standard) plus je Sportart.
+- **Tage untereinander** statt Tagesleiste: gestern bis +7 Tage als Liste mit Tages-Überschriften, beim Öffnen springt die Liste zu „Heute“; oben „Frühere Spiele anzeigen“ lädt je Tipp einen Tag mehr (bis 7 Tage zurück, nur Mannschaftssport). Gilt für Alle Spiele, Live und Favoriten gleich.

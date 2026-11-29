@@ -154,125 +154,121 @@ enum SportGrouping {
 
 @available(iOS 16, *)
 struct SportGamesList: View {
-    /// all = Alle Spiele (eine Sportart, alle Wettbewerbe, ein Tag) · live = laufende Spiele der Sportart ·
-    /// favs = nur Favoriten (Teams, Wettbewerbe, gemerkte Spiele), alle Tage untereinander nach Datum und Uhrzeit
+    /// all = Alle Spiele (alle Sportarten oder eine) · live = laufende Spiele ·
+    /// favs = nur Favoriten (Teams und Wettbewerbe). Immer alle Tage untereinander nach Datum und Uhrzeit (Carl, 29.11.).
     enum Mode { case all, live, favs }
     let mode: Mode
 
     @EnvironmentObject var store: AppStore
     @ObservedObject private var feed = FeedService.shared
-    @State private var day = 0                       // 0 = heute, -1 = gestern …
-    @State private var sport: String?                // Filter Sportart (nil = noch nicht gewählt)
+    @State private var sport = "all"                 // Filter Sportart, "all" = alle
+    @State private var back = 0                      // zusätzlich geladene Tage vor gestern (0…6)
     @State private var collapsed: Set<String> = []
+    @State private var scrolled = false
 
     private var follows: [SportFollow] { SportFavs.list(store) }
 
-    /// Gewählte Sportart: zuerst die des ersten Favoriten, sonst Fußball
-    private var currentSport: String {
-        if let s = sport { return s }
-        return SportBucket.order.first { s in follows.contains { $0.sport == s } } ?? "fb"
-    }
-    /// Alle Wettbewerbe der Sportart (Alle Spiele, Live) bzw. die eigenen (Favoriten)
+    /// Wettbewerbe: alle (bzw. die der Sportart) für Alle Spiele und Live, die eigenen für Favoriten
     private var leagues: [String] {
         if mode == .favs { return SportBucket.leagues(follows) }
-        return feed.catalog.first { $0.id == currentSport }?.leagues.map(\.id) ?? []
+        let sports = sport == "all" ? feed.catalog : feed.catalog.filter { $0.id == sport }
+        return sports.flatMap { $0.leagues.map(\.id) }
     }
     private var key: String { FeedService.key(leagues) }
     private var loaded: [Match] { feed.sportFeeds[key]?.matches ?? [] }
+    /// Ältere Tage gibt es nur für Mannschaftssport (ESPN, HockeyWeb)
+    private var olderLeagues: [String] { leagues.filter { !$0.hasPrefix("tennis/") && $0 != "f1" } }
+    private var canGoBack: Bool { mode != .live && !olderLeagues.isEmpty && back < 6 }
 
-    /// Bis 7 Tage zurück geht es bei Mannschaftssport (ESPN, HockeyWeb); Tennis und Formel 1 ab gestern
-    private var earliest: Int { ["fb", "bb", "ih", "af", "bs"].contains(currentSport) ? -7 : -1 }
     private func dayDate(_ d: Int) -> Date { Calendar.current.date(byAdding: .day, value: d, to: Date()) ?? Date() }
-    /// Spiele des gewählten Tags: ab gestern aus dem laufenden Feed, davor aus „spiel/day“
-    private var dayMatches: [Match]? {
-        if day >= -1 { return feed.sportFeeds[key] == nil ? nil : loaded.filter { onDay($0, day) } }
-        return feed.dayFeeds[feed.dayKey(leagues, dayDate(day))]
-    }
-
     private func onDay(_ m: Match, _ d: Int) -> Bool { Fmt.dayDiff(m.start) == d }
 
+    /// Alle Spiele, die gezeigt werden (laufender Feed ab gestern + geladene ältere Tage)
+    private var shown: [Match] {
+        var list = loaded
+        if back > 0 {
+            for d in (-1 - back)...(-2) { list += feed.dayFeeds[feed.dayKey(olderLeagues, dayDate(d))] ?? [] }
+        }
+        switch mode {
+        case .all: return list
+        case .live: return list.filter(\.isLive)
+        case .favs: return SportBucket.filter(list, follows)
+        }
+    }
+
     var body: some View {
-        List { rows }
-            .listStyle(.insetGrouped)
-            .task { if feed.catalog.isEmpty { await feed.loadCatalog() } }
-            .refreshing(id: key, every: { FeedService.shared.sportInterval(key) }) {
-                guard !leagues.isEmpty else { return }
-                await FeedService.shared.loadSport(leagues: leagues)
-                await SportLogos.shared.load(leagues)
-            }
-            .task(id: key + "@\(day)") {
-                guard mode == .all, day < -1, !leagues.isEmpty else { return }
-                await FeedService.shared.loadDay(leagues: leagues, date: dayDate(day))
-            }
-            .onChange(of: currentSport) { _ in if day < earliest { day = earliest } }
+        ScrollViewReader { proxy in
+            List { rows }
+                .listStyle(.insetGrouped)
+                .onChange(of: feed.sportFeeds[key] != nil) { ready in
+                    // Beim Öffnen zu „Heute“ springen (gestern steht darüber)
+                    guard ready, !scrolled else { return }
+                    scrolled = true
+                    proxy.scrollTo("tag0", anchor: .top)
+                }
+        }
+        .task { if feed.catalog.isEmpty { await feed.loadCatalog() } }
+        .refreshing(id: key, every: { FeedService.shared.sportInterval(key) }) {
+            guard !leagues.isEmpty else { return }
+            await FeedService.shared.loadSport(leagues: leagues)
+            await SportLogos.shared.load(leagues)
+        }
+        .task(id: key + "@\(back)") {
+            guard back > 0 else { return }
+            for d in (-1 - back)...(-2) { await FeedService.shared.loadDay(leagues: olderLeagues, date: dayDate(d)) }
+        }
+        .onChange(of: sport) { _ in back = 0; scrolled = false }
     }
 
     @ViewBuilder private var rows: some View {
         if mode != .favs {
-            Section { SportSportBar(sports: feed.catalog, sport: Binding(get: { currentSport }, set: { sport = $0 })) }
-                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-        }
-        if mode == .all {
-            Section { SportDayBar(day: $day, from: earliest) }
+            Section { SportSportBar(sports: feed.catalog, sport: $sport) }
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
         }
         if mode == .favs && follows.isEmpty {
-            Section { Text("Noch keine Favoriten. Setz einen Stern an einem Spiel, Team oder Wettbewerb.").foregroundColor(Theme.secondary) }
+            Section { Text("Noch keine Favoriten. Setz einen Stern an einer Mannschaft oder einem Wettbewerb.").foregroundColor(Theme.secondary) }
         } else if leagues.isEmpty || feed.sportFeeds[key] == nil {
             Section { ProgressView().frame(maxWidth: .infinity) }
         } else {
-            switch mode {
-            case .all:
-                if let list = dayMatches {
-                    if list.isEmpty { emptyDay } else { sections(list) }
-                } else {
-                    Section { ProgressView().frame(maxWidth: .infinity) }
-                }
-            case .live:
-                let list = loaded.filter(\.isLive)
-                if list.isEmpty {
-                    Section { Text("Gerade läuft kein Spiel.").foregroundColor(Theme.secondary) }
-                } else { sections(list) }
-            case .favs:
-                // Wie Flashscore: nur Favoriten, Tag für Tag, darin nach Wettbewerb und Uhrzeit
-                let favs = SportBucket.filter(loaded, follows)
-                if favs.isEmpty {
-                    Section { Text("Zwischen gestern und nächster Woche keine Spiele deiner Favoriten.").foregroundColor(Theme.secondary) }
-                }
-                let days = Array(Set(favs.map { Fmt.dayDiff($0.start) })).sorted()
-                ForEach(days, id: \.self) { d in
-                    Section {
-                        Text(Fmt.dayLabel(Calendar.current.date(byAdding: .day, value: d, to: Date()) ?? Date()))
-                            .font(.title3.weight(.bold))
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 0, trailing: 0))
+            if canGoBack {
+                Section {
+                    Button { withAnimation { back += 1 } } label: {
+                        Label("Frühere Spiele anzeigen", systemImage: "arrow.up.circle")
                     }
-                    sections(favs.filter { onDay($0, d) })
                 }
+            }
+            let list = shown
+            if list.isEmpty {
+                Section {
+                    Text(mode == .live ? "Gerade läuft kein Spiel."
+                         : mode == .favs ? "Zwischen gestern und nächster Woche keine Spiele deiner Favoriten."
+                         : "Keine Spiele zwischen gestern und nächster Woche.")
+                        .foregroundColor(Theme.secondary)
+                }
+            }
+            // Tage untereinander: Tag als Überschrift, darin nach Wettbewerb und Uhrzeit
+            let days = Array(Set(list.map { Fmt.dayDiff($0.start) })).sorted()
+            ForEach(days, id: \.self) { d in
+                Section {
+                    Text(Fmt.dayLabel(dayDate(d)))
+                        .font(.title3.weight(.bold))
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 0, trailing: 0))
+                        .id("tag\(d)")
+                }
+                sections(list.filter { onDay($0, d) }, day: d)
             }
         }
     }
 
-    /// Kein Spiel am gewählten Tag: auf den nächsten Tag mit Spielen hinweisen
-    @ViewBuilder private var emptyDay: some View {
-        Section {
-            Text(day == 0 ? "Heute keine Spiele." : "An diesem Tag keine Spiele.")
-                .foregroundColor(Theme.secondary)
-            if day >= -1, let next = loaded.map({ Fmt.dayDiff($0.start) }).filter({ $0 > day }).min() {
-                Button("Nächste Spiele: " + Fmt.dayLabel(Calendar.current.date(byAdding: .day, value: next, to: Date()) ?? Date())) {
-                    withAnimation { day = next }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private func sections(_ list: [Match]) -> some View {
+    @ViewBuilder private func sections(_ list: [Match], day: Int) -> some View {
         ForEach(SportGrouping.groups(list, follows)) { g in
+            let gid = "\(day)|" + g.id
             Section {
-                SportGroupHeader(group: g, collapsed: collapsed.contains(g.id)) {
-                    withAnimation { if collapsed.contains(g.id) { collapsed.remove(g.id) } else { collapsed.insert(g.id) } }
+                SportGroupHeader(group: g, collapsed: collapsed.contains(gid)) {
+                    withAnimation { if collapsed.contains(gid) { collapsed.remove(gid) } else { collapsed.insert(gid) } }
                 }
-                if !collapsed.contains(g.id) {
+                if !collapsed.contains(gid) {
                     ForEach(g.matches) { m in SportGameRow(match: m, follows: follows) }
                 }
             }
@@ -288,20 +284,23 @@ struct SportSportBar: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(sports) { s in
-                    let on = s.id == sport
-                    Button { withAnimation { sport = s.id } } label: {
-                        Text(s.emoji + " " + s.name)
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14).padding(.vertical, 7)
-                            .foregroundColor(on ? .white : .primary)
-                            .background(Capsule().fill(on ? Theme.accent : Theme.card))
-                    }
-                    .buttonStyle(.plain)
-                }
+                chip("all", "Alle")
+                ForEach(sports) { s in chip(s.id, s.emoji + " " + s.name) }
             }
             .padding(.horizontal, 16).padding(.vertical, 4)
         }
+    }
+
+    private func chip(_ id: String, _ title: String) -> some View {
+        let on = id == sport
+        return Button { withAnimation { sport = id } } label: {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .foregroundColor(on ? .white : .primary)
+                .background(Capsule().fill(on ? Theme.accent : Theme.card))
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -377,15 +376,27 @@ struct SportGameRow: View {
     @EnvironmentObject var store: AppStore
 
     var body: some View {
-        let marked = SportBucket.isMarked(match, follows)
+        // Stern = Mannschaft folgen (Carl, 29.11.: nicht das einzelne Spiel). Bei zwei Teams fragt ein Menü, welches.
+        let favA = SportFavs.isTeam(follows, match.a), favB = SportFavs.isTeam(follows, match.b)
         HStack(spacing: 10) {
-            Button { withAnimation { SportFavs.toggleMatch(store, match) } } label: {
-                Image(systemName: marked ? "star.fill" : "star")
-                    .foregroundColor(marked ? .yellow : Color(UIColor.tertiaryLabel))
-                    .frame(width: 28, height: 36)
+            if match.isRace {
+                Color.clear.frame(width: 28, height: 36)
+            } else {
+                Menu {
+                    Button { withAnimation { SportFavs.toggleTeam(store, match.a, in: match) } } label: {
+                        Label((favA ? "Nicht mehr folgen: " : "Folgen: ") + match.a.n, systemImage: favA ? "star.slash" : "star")
+                    }
+                    Button { withAnimation { SportFavs.toggleTeam(store, match.b, in: match) } } label: {
+                        Label((favB ? "Nicht mehr folgen: " : "Folgen: ") + match.b.n, systemImage: favB ? "star.slash" : "star")
+                    }
+                } label: {
+                    Image(systemName: favA || favB ? "star.fill" : "star")
+                        .foregroundColor(favA || favB ? .yellow : Color(UIColor.tertiaryLabel))
+                        .frame(width: 28, height: 36)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Mannschaft folgen")
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(marked ? "Spiel nicht mehr merken" : "Spiel merken")
             NavigationLink(value: SportRoute.match(match.id)) {
                 SportGameLine(match: match, follows: follows)
             }
