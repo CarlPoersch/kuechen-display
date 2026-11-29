@@ -208,6 +208,26 @@ struct MatchDetail: Decodable {
 }
 
 /// Letzte Spiele beider Teams und direkte Duelle (Funktion „spiel“, nur gespielte Spiele im selben Wettbewerb)
+/// Teamseite: ganze Saison (Ergebnisse und Spielplan aller Wettbewerbe) und Kader (Etappe 3)
+struct TeamPage: Decodable {
+    struct Info: Decodable { let n: String?; let logo: String? }
+    struct Player: Decodable, Identifiable, Hashable {
+        let id: String
+        let n: String
+        let nr: String?
+        let pos: String?
+        let g: String              // Gruppe: Tor, Abwehr, Mittelfeld, Angriff …
+        let age: Int?
+        let c: String?             // Nationalität
+    }
+    let team: Info
+    let matches: [Match]
+    let squad: [Player]
+}
+
+/// Spieltermine eines Wettbewerbs (YYYYMMDD)
+struct LeagueCalendar: Decodable { let l: String; let days: [String] }
+
 struct H2H: Decodable {
     struct Side: Decodable, Hashable { let id: String?; let n: String; let score: String?; let win: Bool? }
     struct Game: Decodable, Hashable {
@@ -319,6 +339,9 @@ final class FeedService: ObservableObject {
         for (k, list) in dayFeeds {
             if let m = list.first(where: { $0.id == id }), (dayFeedAt[k] ?? .distantPast) >= bestAt { best = m; bestAt = dayFeedAt[k] ?? .distantPast }
         }
+        for (k, p) in teamPages {
+            if let m = p.matches.first(where: { $0.id == id }), (teamAt[k] ?? .distantPast) >= bestAt { best = m; bestAt = teamAt[k] ?? .distantPast }
+        }
         return best
     }
 
@@ -385,6 +408,43 @@ final class FeedService: ObservableObject {
         f.dateFormat = "yyyyMMdd"; return f.string(from: d)
     }
     func dayKey(_ leagues: [String], _ d: Date) -> String { Self.key(leagues) + ":" + Self.ymd(d) }
+    /// "20261129" → Mittag dieses Tages (deutsche Zeit)
+    static func date(ymd s: String) -> Date? {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(identifier: "Europe/Berlin")
+        f.dateFormat = "yyyyMMdd"
+        return f.date(from: s).map { $0.addingTimeInterval(12 * 3600) }
+    }
+
+    // MARK: Team- und Wettbewerbsseiten (Etappe 3)
+
+    @Published private(set) var teamPages: [String: TeamPage] = [:]
+    private var teamAt: [String: Date] = [:]
+    static func teamKey(_ leagues: [String], _ team: String) -> String { key(leagues) + "|" + team }
+
+    /// Alle 5 Minuten, bei laufendem Spiel jede Minute
+    func teamInterval(_ k: String) -> TimeInterval { (teamPages[k]?.matches.contains { $0.isLive } ?? false) ? 60 : 300 }
+
+    func loadTeam(leagues: [String], team: String) async {
+        let k = Self.teamKey(leagues, team)
+        if let t = teamAt[k], Date().timeIntervalSince(t) < teamInterval(k) - 2 { return }
+        do {
+            teamPages[k] = try await spielGet("team", [URLQueryItem(name: "l", value: leagues.joined(separator: ",")),
+                                                       URLQueryItem(name: "t", value: team)])
+            teamAt[k] = Date()
+        } catch { print("Team:", team, error) }
+    }
+
+    @Published private(set) var calendars: [String: [String]] = [:]
+    private var calendarAt: [String: Date] = [:]
+
+    func loadCalendar(_ l: String) async {
+        if let t = calendarAt[l], Date().timeIntervalSince(t) < 6 * 3600 { return }
+        do {
+            let c: LeagueCalendar = try await spielGet("cal", [URLQueryItem(name: "l", value: l)])
+            calendars[l] = c.days
+            calendarAt[l] = Date()
+        } catch { print("Kalender:", l, error) }
+    }
 
     private var dayFeedAt: [String: Date] = [:]
 

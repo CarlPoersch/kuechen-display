@@ -5,6 +5,7 @@
 //   GET .../spiel/teams?l=soccer/ger.1        Wappen je Team (auch hw/<liga>)
 //   GET .../spiel/day?l=&d=YYYYMMDD&n=         Spiele eines Tages · GET .../spiel/h2h?l=&a=&b=  H2H
 //   GET .../spiel/days?l=a,b,c&d=YYYYMMDD      Spiele eines Tages in mehreren Wettbewerben (max. 4 Abrufe gleichzeitig)
+//   GET .../spiel/team?l=a,b&t=<team>          Teamseite: Saison und Kader · GET .../spiel/cal?l=  Spieltermine
 // Quelle: ESPN. feeds/match bleibt für ältere App-Versionen unverändert.
 // Design: docs/specs/2026-11-28-sport-spielseite-design.md
 // ============================================================
@@ -500,6 +501,116 @@ async function h2h(l: string, a: string, b: string) {
   return { lastA: all.filter((g) => has(g, a)).slice(0, 10), lastB: all.filter((g) => has(g, b)).slice(0, 10), duels };
 }
 
+// ============================================================
+// TEAM- UND WETTBEWERBSSEITEN (Etappe 3)
+//   GET .../spiel/team?l=<wettbewerbe>&t=<team>   ganze Saison (Ergebnisse + Spielplan) und Kader
+//   GET .../spiel/cal?l=<wettbewerb>               Spieltermine der Saison (YYYYMMDD)
+// ============================================================
+
+/// Ein ESPN-Ereignis (Scoreboard oder Teamspielplan) im Spiel-Format der App
+function evMatch(ev: any, l: string): DayMatch | null {
+  const sport = ESPN_SPORT[l.split("/")[0]];
+  const c = ev.competitions?.[0];
+  if (!c || !sport) return null;
+  const cs = c.competitors ?? [];
+  const home = cs.find((x: any) => x.homeAway === "home") ?? cs[0];
+  const away = cs.find((x: any) => x.homeAway === "away") ?? cs[1];
+  if (!home?.team || !away?.team) return null;
+  const st = c.status ?? ev.status;
+  const state = st?.type?.state ?? "pre";
+  const score = (t: any) => {
+    const v = t.score;
+    return v == null ? "" : typeof v === "object" ? String(v.displayValue ?? v.value ?? "") : String(v);
+  };
+  const side = (t: any): Side => ({ id: String(t.team.id), n: sport === "fb" ? de(t.team.displayName) : (t.team.shortDisplayName || t.team.displayName),
+    full: t.team.displayName, win: t.winner === true, score: state === "pre" ? undefined : score(t) });
+  const detail = sport === "fb" ? fbDetail(st)
+    : state === "in" ? (st?.type?.shortDetail ?? "live")
+    : state === "post" ? (/OT|SO/.test(st?.type?.shortDetail ?? "") ? "n. V." : "Ende") : "";
+  return { id: "s" + ev.id, sport, comp: l, date: ev.date ?? c.date, state, detail, prio: 0,
+    lg: sport === "fb" ? l.split("/")[1] : l, eid: String(ev.id), venue: c.venue?.fullName, a: side(home), b: side(away), L: l };
+}
+
+function hwMatch(g: HwGame, l: string): DayMatch {
+  const done = g.hs !== undefined && !g.live;
+  const state = g.live ? "in" : done ? "post" : Date.parse(g.date) < Date.now() ? "post" : "pre";
+  const hs = Number(g.hs), as = Number(g.as);
+  return { id: "hw" + g.gid, sport: "ih", comp: l, date: g.date, state, detail: state === "post" ? "Ende" : g.detail, prio: 0, lg: l, L: l,
+    a: { id: g.home, n: g.homeShort, full: g.home, score: state === "pre" ? undefined : g.hs, win: done && hs > as },
+    b: { id: g.away, n: g.awayShort, full: g.away, score: state === "pre" ? undefined : g.as, win: done && as > hs } };
+}
+
+type Player = { id: string; n: string; nr?: string; pos?: string; g: string; age?: number; c?: string };
+const FB_GROUP: Record<string, string> = { G: "Tor", D: "Abwehr", M: "Mittelfeld", F: "Angriff" };
+const IH_GROUP: Record<string, string> = { G: "Torhüter", D: "Verteidigung" };
+
+async function team(ls: string[], t: string) {
+  if (!t || t.length > 80) throw new Error("Team");
+  const espnLs = ls.filter((l) => /^[a-z]+\/[a-z0-9_.]+$/.test(l) && ESPN_SPORT[l.split("/")[0]]).slice(0, 6);
+  const hwLs = ls.filter((l) => /^hw\/[a-z0-9-]+$/.test(l)).slice(0, 3);
+  const out: DayMatch[] = [];
+  const info: { n?: string; logo?: string } = {};
+  for (const l of hwLs) {
+    for (const g of await hwGames(l.slice(3)).catch(() => [] as HwGame[])) if (g.home === t || g.away === t) out.push(hwMatch(g, l));
+  }
+  if (espnLs.length && !/^\d+$/.test(t)) throw new Error("Team");
+  // Ergebnisse (gleicher Speicher wie H2H/Form) und kommende Spiele je Wettbewerb, höchstens 2 Abrufe gleichzeitig
+  const jobs = espnLs.flatMap((l) => [l + "|r", l + "|f"]);
+  const pages = await pool(jobs, 2, async (job) => {
+    const [l, k] = job.split("|");
+    const j: any = k === "r"
+      ? await cached("sched:" + l + ":" + t, 30 * 60_000, () => getJson(ESPN + l + "/teams/" + t + "/schedule"))
+      : await cached("fix:" + l + ":" + t, 30 * 60_000, () => getJson(ESPN + l + "/teams/" + t + "/schedule?fixture=true"));
+    return { l, j };
+  });
+  for (const { l, j } of pages) {
+    if (j?.team && !info.n) { info.n = j.team.displayName; info.logo = j.team.logo ?? j.team.logos?.[0]?.href; }
+    for (const ev of j?.events ?? []) { const m = evMatch(ev, l); if (m) out.push(m); }
+  }
+  const seen = new Set<string>();
+  const matches = out.filter((m) => !seen.has(m.id) && seen.add(m.id)).sort((x, y) => Date.parse(x.date) - Date.parse(y.date));
+
+  // Kader aus dem ersten ESPN-Wettbewerb (bei US-Sport nach Position gruppiert geliefert)
+  let squad: Player[] = [];
+  if (espnLs.length) {
+    const l = espnLs[0], sport = ESPN_SPORT[l.split("/")[0]];
+    const j: any = await cached("roster:" + l + ":" + t, 24 * 3600_000, () => getJson(ESPN + l + "/teams/" + t + "/roster"));
+    const flat: any[] = (j?.athletes ?? []).flatMap((a: any) => Array.isArray(a.items) ? a.items : [a]);
+    squad = flat.filter((a) => a?.displayName).map((a) => {
+      const ab: string = a.position?.abbreviation ?? "";
+      const g = sport === "fb" ? (FB_GROUP[ab[0]] ?? "Weitere")
+        : sport === "ih" ? (IH_GROUP[ab] ?? "Sturm")
+        : (a.position?.displayName ?? a.position?.name ?? "Weitere");
+      const c = a.citizenship ?? a.flag?.alt;
+      return { id: String(a.id ?? a.displayName), n: a.displayName, nr: a.jersey ?? undefined, pos: ab || undefined, g,
+        age: typeof a.age === "number" ? a.age : undefined, c: c ? de(String(c)) : undefined };
+    });
+  }
+  return { at: new Date().toISOString(), team: info, matches, squad };
+}
+
+async function cal(l: string) {
+  if (/^hw\/[a-z0-9-]+$/.test(l)) {
+    const days = new Set<string>();
+    for (const g of await hwGames(l.slice(3))) days.add(new Date(Date.parse(g.date) + 3600_000).toISOString().slice(0, 10).replace(/-/g, ""));
+    return { l, days: [...days].sort() };
+  }
+  if (!/^[a-z]+\/[a-z0-9_.]+$/.test(l) || !ESPN_SPORT[l.split("/")[0]]) return { l, days: [] };
+  const j: any = await cached("cal:" + l, 6 * 3600_000, () => getJson(ESPN + l + "/scoreboard?limit=1"));
+  const raw: any[] = j?.leagues?.[0]?.calendar ?? [];
+  const days = new Set<string>();
+  for (const e of raw) {
+    if (typeof e === "string") { days.add(e.slice(0, 10).replace(/-/g, "")); continue; }
+    // US-Ligen: Wochen mit Start und Ende → jeden Tag der Woche
+    for (const w of e?.entries ?? []) {
+      const a = Date.parse(w.startDate), b = Date.parse(w.endDate);
+      if (!(a && b) || b - a > 10 * 24 * 3600_000) continue;
+      for (let t = a; t <= b; t += 24 * 3600_000) days.add(new Date(t).toISOString().slice(0, 10).replace(/-/g, ""));
+    }
+  }
+  return { l, days: [...days].sort() };
+}
+
 /// HockeyWeb-Tabelle (z. B. Oberliga Süd mit den Selber Wölfen). Jede Zeile: <th> mit Platz, Logo, Name
 /// (lang + kurz) und Zonen-Markierung, dann 9 Zahlen: Pkt, Sp, S, SnV, NnV, N, Tore+, Tore−, Diff.
 const HW_ZONE: Record<string, { c: string; t: string }> = {
@@ -587,7 +698,7 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   const url = new URL(req.url);
   const what = url.pathname.split("/").filter(Boolean).pop() ?? "";
-  if (!["match", "table", "teams", "day", "days", "h2h"].includes(what)) return new Response("Unbekannte Abfrage", { status: 404, headers: cors });
+  if (!["match", "table", "teams", "day", "days", "h2h", "team", "cal"].includes(what)) return new Response("Unbekannte Abfrage", { status: 404, headers: cors });
   if (!(await keyOk(req.headers.get("x-kueche-key"))) && !(await userOk(req.headers.get("authorization")))) {
     return new Response("Kein Zugang", { status: 401, headers: cors });
   }
@@ -599,6 +710,8 @@ Deno.serve(async (req) => {
       : what === "day" ? await day(q.get("l") ?? "", q.get("d") ?? "", q.get("n") ?? "")
       : what === "days" ? await days((q.get("l") ?? "").split(",").filter(Boolean), q.get("d") ?? "")
       : what === "h2h" ? await h2h(q.get("l") ?? "", q.get("a") ?? "", q.get("b") ?? "")
+      : what === "team" ? await team((q.get("l") ?? "").split(",").filter(Boolean), q.get("t") ?? "")
+      : what === "cal" ? await cal(q.get("l") ?? "")
       : (q.get("l") ?? "").startsWith("hw/") ? await hwTable(q.get("l") ?? "")
       : await table(q.get("l") ?? "");
   } catch (e) {

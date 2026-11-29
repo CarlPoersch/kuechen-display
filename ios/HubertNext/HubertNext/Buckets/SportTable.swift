@@ -46,6 +46,8 @@ struct TableSection: View {
     var wide = false
     /// Ansicht „Form“: statt der Zahlen die letzten fünf Spiele
     var formView = false
+    /// In der Sport-App: Zeile antippen öffnet die Teamseite
+    @Environment(\.sportOpen) private var open
 
     private var zones: [LeagueTable.Zone] {
         let used = Set(group.rows.compactMap(\.z))
@@ -59,7 +61,15 @@ struct TableSection: View {
         Section(header: title.map { Text($0) }, footer: legend) {
             columns
             ForEach(group.rows) { r in
-                row(r).listRowBackground(highlight.contains(r.id) ? Theme.accent.opacity(0.14) : Theme.card)
+                Group {
+                    if let open {
+                        Button { open(.team(table.l, r.id, r.n)) } label: { row(r).contentShape(Rectangle()) }
+                            .buttonStyle(.plain)
+                    } else {
+                        row(r)
+                    }
+                }
+                .listRowBackground(highlight.contains(r.id) ? Theme.accent.opacity(0.14) : Theme.card)
             }
         }
     }

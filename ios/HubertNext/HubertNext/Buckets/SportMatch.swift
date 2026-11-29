@@ -18,6 +18,8 @@ struct MatchDetailView: View {
     @State private var tab: Tab?
     @ObservedObject private var feed = FeedService.shared
     @Environment(\.horizontalSizeClass) private var hSize
+    /// In der Sport-App: Team- und Wettbewerbsseiten öffnen (Etappe 3)
+    @Environment(\.sportOpen) private var open
 
     enum Tab: Hashable { case ticker, lineup, stats, h2h, table }
 
@@ -78,7 +80,7 @@ struct MatchDetailView: View {
                 // Basketball, Eishockey, Football, Baseball: Stand oben, H2H, dazu Ort
                 if let h = h2h, !h.isEmpty { h2hSections(h) }
                 if let v = live.venue { Section(header: Text("Ort")) { Label(v, systemImage: "mappin.and.ellipse") } }
-                Section { Text(live.comp + (live.round.map { " · " + $0 } ?? "")).foregroundColor(Theme.secondary) }
+                Section { Text((catalogLeague.map { SportBucket.leagueName($0) } ?? live.comp) + (live.round.map { " · " + $0 } ?? "")).foregroundColor(Theme.secondary) }
             } else if live.sport == "tn" {
                 Section(header: Text("Sätze")) { MatchRow(match: live, follows: follows).padding(.vertical, 6) }
                 if let v = live.venue { Section(header: Text("Ort")) { Text(v) } }
@@ -90,7 +92,7 @@ struct MatchDetailView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle(live.comp)
+        .navigationTitle(catalogLeague.map { SportBucket.leagueName($0) } ?? live.comp)
         .navigationBarTitleDisplayMode(.inline)
         .refreshing(every: { live.isLive ? 30 : 600 }) { await load() }
     }
@@ -145,8 +147,29 @@ struct MatchDetailView: View {
 
     // MARK: Kopf
 
+    /// Wettbewerb wie im Katalog („soccer/ger.1“, „hw/oberliga“) – für Team- und Wettbewerbsseite
+    private var catalogLeague: String? {
+        if let L = live.L { return L }
+        guard let lg = live.lg else { return nil }
+        return live.sport == "fb" && !lg.contains("/") ? "soccer/" + lg : lg
+    }
+    private func teamRoute(_ s: Match.Side) -> SportRoute? {
+        guard open != nil, !live.isRace, live.sport != "tn", let l = catalogLeague, let id = s.id ?? s.full else { return nil }
+        return .team(l, id, s.full ?? s.n)
+    }
+
     private var header: some View {
         VStack(spacing: 6) {
+            if let open, let l = catalogLeague, !live.isRace {
+                Button { open(.league(l)) } label: {
+                    HStack(spacing: 3) {
+                        Text(SportBucket.leagueName(l))
+                        Image(systemName: "chevron.right").font(.caption2.weight(.bold))
+                    }
+                    .font(.caption.weight(.semibold)).foregroundColor(Theme.accent)
+                }
+                .buttonStyle(.borderless)
+            }
             if let r = live.round { Text(r.uppercased()).font(.caption.weight(.semibold)).foregroundColor(Theme.secondary) }
             HStack(alignment: .top) {
                 team(live.a, id: homeID)
@@ -178,7 +201,13 @@ struct MatchDetailView: View {
         let fav = SportFavs.isTeam(SportFavs.list(store), s)
         return VStack(spacing: 6) {
             HStack(alignment: .top, spacing: 4) {
-                TeamLogo(league: live.L ?? live.lg, side: s, size: 52)
+                if let r = teamRoute(s), let open {
+                    Button { open(r) } label: { TeamLogo(league: live.L ?? live.lg, side: s, size: 52) }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Teamseite " + s.n)
+                } else {
+                    TeamLogo(league: live.L ?? live.lg, side: s, size: 52)
+                }
                 Button { withAnimation { SportFavs.toggleTeam(store, s, in: live) } } label: {
                     Image(systemName: fav ? "star.fill" : "star")
                         .foregroundColor(fav ? .yellow : Color(UIColor.tertiaryLabel))
@@ -188,8 +217,16 @@ struct MatchDetailView: View {
                 .accessibilityLabel(fav ? "Nicht mehr folgen" : "Folgen")
             }
             .padding(.leading, 34)     // Wappen bleibt mittig, der Stern sitzt rechts daneben
-            Text(s.n + s.flag).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-                .lineLimit(2).minimumScaleFactor(0.8)
+            if let r = teamRoute(s), let open {
+                Button { open(r) } label: {
+                    Text(s.n + s.flag).font(.title3.weight(.semibold)).foregroundColor(.primary).multilineTextAlignment(.center)
+                        .lineLimit(2).minimumScaleFactor(0.8)
+                }
+                .buttonStyle(.borderless)
+            } else {
+                Text(s.n + s.flag).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+                    .lineLimit(2).minimumScaleFactor(0.8)
+            }
             if let t = table, let r = t.row(id) {
                 Text("\(r.p). Platz").font(.caption).foregroundColor(Theme.secondary)
                 if let f = t.form[r.id], !f.isEmpty { FormDots(form: f, size: 15) }
@@ -391,7 +428,7 @@ struct MatchDetailView: View {
                 Picker("", selection: $tableMode) { Text("Gesamt").tag(0); Text("Form").tag(1) }
                     .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
-            TableSection(table: t, group: g, title: g.n ?? live.comp,
+            TableSection(table: t, group: g, title: g.n ?? (catalogLeague.map { SportBucket.leagueName($0) } ?? live.comp),
                          highlight: Set([homeID, awayID].compactMap { $0 }),
                          favs: SportBucket.favTeams(follows), wide: wide, formView: tableMode == 1)
         }

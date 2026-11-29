@@ -15,6 +15,18 @@ enum SportRoute: Hashable {
     case league(String)     // Wettbewerb, z. B. "soccer/ger.1"
     /// Spiele eines Tages: Sportart, Wettbewerb (nil = alle der Sportart), Tag (0 = heute)
     case games(String, String?, Int)
+    /// Teamseite: Wettbewerb, aus dem man kommt, Team-ID (HockeyWeb: Name), Name
+    case team(String, String, String)
+}
+
+/// Öffnet ein Ziel im aktuellen Sport-Stapel. Für Links mitten in einer Listenzeile (Wappen auf der Spielseite,
+/// Tabellenzeile) – ein NavigationLink würde dort die ganze Zeile übernehmen. Außerhalb der Sport-App nil.
+struct SportOpenKey: EnvironmentKey { static let defaultValue: ((SportRoute) -> Void)? = nil }
+extension EnvironmentValues {
+    var sportOpen: ((SportRoute) -> Void)? {
+        get { self[SportOpenKey.self] }
+        set { self[SportOpenKey.self] = newValue }
+    }
 }
 
 /// Merkt sich Spiele, damit ein Ziel nur die ID braucht
@@ -85,6 +97,7 @@ struct SportColumn<Content: View>: View {
 
     @State private var path = NavigationPath()
     @State private var started = false
+    private var open: (SportRoute) -> Void { { path.append($0) } }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -94,8 +107,9 @@ struct SportColumn<Content: View>: View {
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) { Button("Schließen", action: close) }
                 }
-                .navigationDestination(for: SportRoute.self) { SportDestination(route: $0) }
+                .navigationDestination(for: SportRoute.self) { SportDestination(route: $0).environment(\.sportOpen, open) }
         }
+        .environment(\.sportOpen, open)
         .onAppear {
             guard !started, let s = start else { return }
             started = true
@@ -122,6 +136,8 @@ struct SportDestination: View {
             SportLeagueView(league: id)
         case .games(let sport, let league, let day):
             SportDayGamesView(sport: sport, league: league, day: day)
+        case .team(let league, let id, let name):
+            SportTeamView(league: league, team: id, name: name)
         }
     }
 }
@@ -716,61 +732,3 @@ struct SportCompetitionsView: View {
     }
 }
 
-/// Einfache Wettbewerbsseite (Etappe 1): Stern, Spiele der nächsten Tage, Vereine zum Folgen.
-/// Die richtige Wettbewerbsseite mit Spieltagen und Tabelle kommt in Etappe 3.
-@available(iOS 16, *)
-struct SportLeagueView: View {
-    let league: String
-    @EnvironmentObject var store: AppStore
-    @ObservedObject private var feed = FeedService.shared
-
-    private var follows: [SportFollow] { SportFavs.list(store) }
-    private var key: String { FeedService.key([league]) }
-    private var matches: [Match] { feed.sportFeeds[key]?.matches ?? [] }
-    private var catalogEntry: (SportCatalog, SportCatalog.League)? {
-        for s in feed.catalog { if let l = s.leagues.first(where: { $0.id == league }) { return (s, l) } }
-        return nil
-    }
-
-    var body: some View {
-        let on = SportFavs.isLeague(follows, league)
-        List {
-            if feed.sportFeeds[key] == nil {
-                Section { ProgressView().frame(maxWidth: .infinity) }
-            } else if matches.isEmpty {
-                Section { Text("Zwischen gestern und nächster Woche keine Spiele.").foregroundColor(Theme.secondary) }
-            }
-            let days = Array(Set(matches.map { Fmt.dayDiff($0.start) })).sorted()
-            ForEach(days, id: \.self) { d in
-                Section(header: Text(Fmt.dayLabel(Calendar.current.date(byAdding: .day, value: d, to: Date()) ?? Date()))) {
-                    ForEach(matches.filter { Fmt.dayDiff($0.start) == d }.sorted { $0.start < $1.start }) { m in
-                        SportGameRow(match: m, follows: follows)
-                    }
-                }
-            }
-            if let entry = catalogEntry, entry.0.id != "tn" {
-                Section {
-                    NavigationLink(destination: BrowseLeagueView(config: SportFavs.binding(store), sport: entry.0, league: entry.1)) {
-                        Label(entry.0.id == "f1" ? "Fahrer folgen" : "Vereine folgen", systemImage: "star")
-                    }
-                }
-            }
-        }
-        .listStyle(.insetGrouped)
-        .navigationTitle(SportBucket.leagueName(league))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button { withAnimation { SportFavs.toggleLeague(store, league, kind: catalogEntry?.1.kind) } } label: {
-                    Image(systemName: on ? "star.fill" : "star").foregroundColor(on ? .yellow : Theme.accent)
-                }
-                .accessibilityLabel(on ? "Wettbewerb nicht mehr folgen" : "Wettbewerb folgen")
-            }
-        }
-        .task { if feed.catalog.isEmpty { await feed.loadCatalog() } }
-        .refreshing(id: key, every: { FeedService.shared.sportInterval(key) }) {
-            await FeedService.shared.loadSport(leagues: [league])
-            await SportLogos.shared.load([league])
-        }
-    }
-}

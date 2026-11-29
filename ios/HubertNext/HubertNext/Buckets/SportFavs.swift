@@ -80,6 +80,14 @@ enum SportFavs {
         save(store, list)
     }
 
+    /// Teamseite: folgen mit fertigem Eintrag (es gibt dort kein einzelnes Spiel)
+    static func toggleTeam(_ store: AppStore, follow f: SportFollow, side s: Match.Side) {
+        var list = self.list(store)
+        if isTeam(list, s) { list.removeAll { !$0.isLeague && $0.kind != "match" && $0.matches(s) } }
+        else { list.append(f) }
+        save(store, list)
+    }
+
     static func isLeague(_ list: [SportFollow], _ id: String) -> Bool {
         list.contains { $0.isLeague && $0.ref == id }
     }
