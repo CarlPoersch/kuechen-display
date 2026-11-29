@@ -28,6 +28,7 @@ struct MatchDetailView: View {
     // MARK: Tabelle des Wettbewerbs
 
     private var tableKey: String? {
+        if let L = live.L ?? live.lg, L.hasPrefix("hw/") { return L }   // HockeyWeb (Oberliga mit den Selber Wölfen)
         guard live.sport == "fb" else { return nil }
         if let L = live.L, L.hasPrefix("soccer/") { return L }
         return live.lg.map { "soccer/" + $0 }
@@ -73,7 +74,7 @@ struct MatchDetailView: View {
             Section { (live.isRace ? AnyView(raceHeader) : AnyView(header)).listRowBackground(Color.clear) }
             if live.isRace {
                 raceSections
-            } else if live.sport != "fb" && live.sport != "tn" {
+            } else if live.sport != "fb" && live.sport != "tn" && table == nil {
                 // Basketball, Eishockey, Football, Baseball: Stand oben, H2H, dazu Ort
                 if let h = h2h, !h.isEmpty { h2hSections(h) }
                 if let v = live.venue { Section(header: Text("Ort")) { Label(v, systemImage: "mappin.and.ellipse") } }
@@ -116,6 +117,8 @@ struct MatchDetailView: View {
                 if let v = d.venue { Label(v, systemImage: "mappin.and.ellipse") }
                 if let r = d.ref { Label("Schiedsrichter: " + r, systemImage: "person") }
             }
+        } else if detail == nil, let v = live.venue {
+            Section { Label(v, systemImage: "mappin.and.ellipse") }
         }
     }
 
@@ -123,12 +126,12 @@ struct MatchDetailView: View {
         if !follows.isEmpty { await feed.loadSport(leagues: SportBucket.leagues(follows)) }
         if let l = live.L ?? live.lg { await SportLogos.shared.load([l]) }
         // H2H für Mannschaftssport (einmal je Spiel; ändert sich während des Spiels nicht)
-        if h2h == nil, !live.isRace, live.sport != "tn", let l = live.L,
+        if h2h == nil, !live.isRace, live.sport != "tn", let l = live.L ?? live.lg.flatMap({ $0.hasPrefix("hw/") ? $0 : nil }),
            let a = live.a.id ?? live.a.full, let b = live.b.id ?? live.b.full {
             h2h = try? await feed.h2h(l: l, a: a, b: b)
         }
-        // HockeyWeb-Tabelle: der Server liest den Aufbau der Seite erst aus (Etappe 2), der Reiter bleibt bis dahin aus
-        if let l = live.L, l.hasPrefix("hw/") { await feed.loadTable(l) }
+        // HockeyWeb-Tabelle (kein Spielbericht von der Quelle, nur H2H und Tabelle)
+        if let k = tableKey, k.hasPrefix("hw/") { await feed.loadTable(k) }
         guard live.sport == "fb" else { return }
         if let lg = live.lg, let id = live.eid, let d = try? await feed.match(lg: lg, id: id) { detail = d }
         if let k = tableKey { await feed.loadTable(k) }

@@ -242,6 +242,7 @@ struct LeagueTable: Decodable {
         let sp: Int; let s: Int; let u: Int; let nl: Int
         let tf: Int; let tg: Int; let td: Int; let pk: Int
         let z: Int?                // Zone (Index in zones)
+        let ow: Int?; let ol: Int? // Eishockey: Siege / Niederlagen nach Verlängerung oder Penaltys
     }
     struct Group: Decodable { let n: String?; let rows: [Row] }
     struct Zone: Decodable, Hashable { let c: String; let t: String; var color: Color { Color(hex: c.replacingOccurrences(of: "#", with: "")) } }

@@ -490,18 +490,86 @@ async function h2h(l: string, a: string, b: string) {
   return { lastA: all.filter((g) => has(g, a)).slice(0, 10), lastB: all.filter((g) => has(g, b)).slice(0, 10), duels };
 }
 
-/// HockeyWeb-Tabelle: Aufbau der Seite noch unbekannt – erst einen Ausschnitt in die Logs schreiben (Etappe 2)
+/// HockeyWeb-Tabelle (z. B. Oberliga Süd mit den Selber Wölfen). Jede Zeile: <th> mit Platz, Logo, Name
+/// (lang + kurz) und Zonen-Markierung, dann 9 Zahlen: Pkt, Sp, S, SnV, NnV, N, Tore+, Tore−, Diff.
+const HW_ZONE: Record<string, { c: string; t: string }> = {
+  positive1: { c: "#34C759", t: "Playoffs" }, positive2: { c: "#0A84FF", t: "Pre-Playoffs" },
+  negative1: { c: "#FF9500", t: "Playdowns" }, negative2: { c: "#FF3B30", t: "Abstieg" },
+};
+const plain = (h: string) => unhtml(h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " "));
+
 async function hwTable(l: string) {
   const path = l.slice(3);
-  if (!cache.has("hwtabdiag:" + path)) {
-    cache.set("hwtabdiag:" + path, { at: Date.now(), val: true });
-    try {
-      const html = (await getText(HW + path + "/tabelle")).replace(/<script[\s\S]*?<\/script>/g, "").replace(/<svg[\s\S]*?<\/svg>/g, "<svg/>");
-      const at = Math.max(0, html.indexOf("Selb") - 3000);
-      console.log("HWTABLE", path, html.length, at, html.slice(at, at + 6000));
-    } catch (e) { console.log("HWTABLE", path, String(e)); }
+  if (!/^[a-z0-9-]+$/.test(path)) throw new Error("Liga unbekannt");
+  const games = await hwGames(path).catch(() => [] as HwGame[]);
+  const live = games.some((g) => g.live);
+  const raw: string = (await cached("hwtab:" + path + (live ? ":live" : ""), live ? 60_000 : 10 * 60_000,
+    () => getText(HW + path + "/tabelle"))) ?? "";
+  const html = raw.replace(/<script[\s\S]*?<\/script>/g, "").replace(/<svg[\s\S]*?<\/svg>/g, "");
+
+  // Legende der Farbmarken, falls die Seite eine hat (sonst die Standard-Bezeichnungen oben)
+  const legend: Record<string, string> = {};
+  for (const m of html.matchAll(/<(\w+)[^>]*class="[^"]*marker-((?:positive|negative)\d)[^"]*"[^>]*>/g)) {
+    if (m[1] === "th") continue;
+    const next = /^(?:\s*<[^>]+>)*\s*([^<]{3,80})/.exec(html.slice(m.index! + m[0].length, m.index! + m[0].length + 600));
+    const txt = next ? unhtml(next[1].replace(/\s+/g, " ")) : "";
+    if (/[a-zäöü]{3}/i.test(txt) && txt.length <= 60) legend[m[2]] ??= txt;
   }
-  return { l, groups: [], zones: [], form: {} };
+
+  const zones: { c: string; t: string }[] = [];
+  const zoneIdx = (k?: string) => {
+    if (!k || !HW_ZONE[k]) return undefined;
+    const t = legend[k] ?? HW_ZONE[k].t;
+    let i = zones.findIndex((z) => z.t === t);
+    if (i < 0) { zones.push({ c: HW_ZONE[k].c, t }); i = zones.length - 1; }
+    return i;
+  };
+
+  const starts = [...html.matchAll(/<table\b/g)].map((m) => m.index!);
+  const heads: string[] = [];
+  let prevEnd = 0;
+  const groups = starts.map((st) => {
+    const end = html.indexOf("</table>", st);
+    const chunk = html.slice(st, end < 0 ? undefined : end);
+    const before = html.slice(prevEnd, st);
+    prevEnd = end < 0 ? st : end;
+    const hs = [...before.matchAll(/<(h[1-4]|caption)[^>]*>([\s\S]*?)<\/\1>/g)].map((x) => plain(x[2])).filter(Boolean);
+    const cap = /<caption[^>]*>([\s\S]*?)<\/caption>/.exec(chunk)?.[1];
+    const head = cap ? plain(cap) : hs[hs.length - 1] ?? "";
+    heads.push(head);
+    const rows = [...chunk.matchAll(/<tr[^>]*>\s*<th([^>]*)>([\s\S]*?)<\/th>([\s\S]*?)<\/tr>/g)].map((r) => {
+      const names = [...r[2].matchAll(/data-team-name[^>]*>([^<]*)</g)].map((x) => unhtml(x[1]));
+      const nums = [...r[3].matchAll(/<td[^>]*data-sort="(-?\d+)"/g)].map((x) => Number(x[1]));
+      const rank = Number(/data-sort="(\d+)"/.exec(r[1])?.[1] ?? 0);
+      if (!names.length || nums.length < 9) return null;
+      const [pk, sp, s, ow, ol, nl, tf, tg, td] = nums;
+      return { id: names[0], n: names[0], k: names[1] ?? names[0], p: rank, sp, s, u: 0, ow, ol, nl, tf, tg, td, pk,
+        z: zoneIdx(/marker-((?:positive|negative)\d)/.exec(r[1])?.[1]) };
+    }).filter((r): r is NonNullable<typeof r> => r !== null);
+    rows.forEach((r, i) => { if (!r.p) r.p = i + 1; });
+    return { n: head || undefined, rows };
+  }).filter((g) => g.rows.length > 1);
+  if (groups.length === 1) groups[0].n = undefined;
+
+  // Form: letzte fünf Spiele je Team aus Spielplan und Ergebnissen
+  const done = games.filter((g) => g.hs !== undefined && !g.live).sort((x, y) => Date.parse(y.date) - Date.parse(x.date));
+  const form: Record<string, string[]> = {};
+  for (const r of groups.flatMap((g) => g.rows)) {
+    const f = done.filter((g) => g.home === r.id || g.away === r.id).slice(0, 5).map((g) => {
+      const me = Number(g.home === r.id ? g.hs : g.as), them = Number(g.home === r.id ? g.as : g.hs);
+      return me > them ? "S" : me < them ? "N" : "U";
+    });
+    if (f.length) form[r.id] = f;
+  }
+
+  if (!cache.has("hwtabdiag2:" + path)) {
+    cache.set("hwtabdiag2:" + path, { at: Date.now(), val: true });
+    const known = new Set(games.flatMap((g) => [g.home, g.away]));
+    console.log("HWTAB2", JSON.stringify({ path, len: html.length, tables: starts.length, heads,
+      rows: groups.map((g) => g.rows.length), legend, zones,
+      unmatched: groups.flatMap((g) => g.rows.map((r) => r.id)).filter((n) => !known.has(n)) }));
+  }
+  return { l, at: new Date().toISOString(), live, groups, zones, form };
 }
 
 // ============================================================

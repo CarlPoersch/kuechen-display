@@ -52,6 +52,8 @@ struct TableSection: View {
         return table.zones.enumerated().filter { used.contains($0.offset) }.map { $0.element }
     }
     private var showForm: Bool { (wide || formView) && !table.form.isEmpty }
+    /// Eishockey: S · SnV · NnV · N statt S · U · N
+    private var hockey: Bool { group.rows.first?.ow != nil }
 
     var body: some View {
         Section(header: title.map { Text($0) }, footer: legend) {
@@ -69,7 +71,8 @@ struct TableSection: View {
             Text("Team")
             Spacer(minLength: 4)
             if wide && !formView {
-                col("S"); col("U"); col("N")
+                if hockey { col("S"); col("SnV", width: 34); col("NnV", width: 34); col("N") }
+                else { col("S"); col("U"); col("N") }
                 col("Tore", width: 50)
             }
             if !formView { col("Sp."); col("TD", width: 34) }
@@ -94,7 +97,11 @@ struct TableSection: View {
             }
             Spacer(minLength: 4)
             if wide && !formView {
-                num("\(r.s)"); num("\(r.u)"); num("\(r.nl)")
+                if hockey {
+                    num("\(r.s)"); num("\(r.ow ?? 0)", width: 34); num("\(r.ol ?? 0)", width: 34); num("\(r.nl)")
+                } else {
+                    num("\(r.s)"); num("\(r.u)"); num("\(r.nl)")
+                }
                 Text("\(r.tf):\(r.tg)").font(.subheadline.monospacedDigit()).frame(width: 50, alignment: .trailing)
             }
             if !formView {
@@ -186,10 +193,10 @@ struct SportTablesContent: View {
 extension SportBucket {
     /// Team-IDs, denen man folgt (Vereine und Nationalteams im Fußball)
     static func favTeams(_ f: [SportFollow]) -> Set<String> {
-        Set(f.filter { ($0.kind == "team" || $0.kind == "nat") && $0.sport == "fb" }.map(\.ref))
+        Set(f.filter { ($0.kind == "team" || $0.kind == "nat") && ($0.sport == "fb" || $0.sport == "ih") }.map(\.ref))
     }
     /// Fußball-Wettbewerbe der Auswahl, für die es Tabellen geben kann (Pokale fallen weg, sobald die Tabelle leer zurückkommt)
     static func tableLeagues(_ f: [SportFollow]) -> [String] {
-        leagues(f).filter { $0.hasPrefix("soccer/") }
+        leagues(f).filter { $0.hasPrefix("soccer/") || $0.hasPrefix("hw/") }
     }
 }
