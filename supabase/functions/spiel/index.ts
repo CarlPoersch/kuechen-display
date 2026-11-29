@@ -6,7 +6,8 @@
 //   GET .../spiel/day?l=&d=YYYYMMDD&n=         Spiele eines Tages · GET .../spiel/h2h?l=&a=&b=  H2H
 //   GET .../spiel/days?l=a,b,c&d=YYYYMMDD      Spiele eines Tages in mehreren Wettbewerben (max. 4 Abrufe gleichzeitig)
 //   GET .../spiel/team?l=a,b&t=<team>          Teamseite: Saison und Kader · GET .../spiel/cal?l=  Spieltermine
-//   GET .../spiel/next?t=<team>@<l1>,<l2>&t=…  nächstes Spiel je Team (Sport-Kachel)
+//   GET .../spiel/next?t=<team>@<l1>,<l2>&t=…  nächstes Spiel je Team (Sport-Kachel, ältere App)
+//   GET .../spiel/favs?p=<sport>|<art>|<id>|<ligen>&p=…  Favoriten: Spiele und letztes/nächstes Spiel je Teilnehmer
 // Quelle: ESPN. feeds/match bleibt für ältere App-Versionen unverändert.
 // Design: docs/specs/2026-11-28-sport-spielseite-design.md
 // ============================================================
@@ -508,8 +509,22 @@ async function h2h(l: string, a: string, b: string) {
 //   GET .../spiel/cal?l=<wettbewerb>               Spieltermine der Saison (YYYYMMDD)
 // ============================================================
 
-/// Ein ESPN-Ereignis (Scoreboard oder Teamspielplan) im Spiel-Format der App
+/// Wettbewerbe außerhalb des Katalogs (Sammel-Spielplan „soccer/all“): deutscher Name
+const COMP_DE: Record<string, string> = {
+  "club.friendly": "Testspiel", "fifa.friendly": "Länderspiel", "ger.super_cup": "Supercup",
+  "ger.dfb_pokal": "DFB-Pokal", "uefa.super_cup": "UEFA Super Cup", "fifa.cwc": "Klub-WM",
+};
+
+/// Ein ESPN-Ereignis (Scoreboard oder Teamspielplan) im Spiel-Format der App.
+/// l = „soccer/all“: Wettbewerb aus dem Ereignis selbst (Liga, Pokal, Europapokal, Testspiel …)
 function evMatch(ev: any, l: string): DayMatch | null {
+  if (l.endsWith("/all")) {
+    const slug = ev.league?.slug ?? ev.competitions?.[0]?.league?.slug;
+    if (!slug) return null;
+    const m = evMatch(ev, l.slice(0, -3) + slug);
+    if (m) m.comp = COMP_DE[slug] ?? ev.league?.shortName ?? ev.league?.name ?? m.comp;
+    return m;
+  }
   const sport = ESPN_SPORT[l.split("/")[0]];
   const c = ev.competitions?.[0];
   if (!c || !sport) return null;
@@ -574,7 +589,13 @@ async function team(ls: string[], t: string) {
   // Kader aus dem ersten ESPN-Wettbewerb (bei US-Sport nach Position gruppiert geliefert)
   let squad: Player[] = [];
   if (espnLs.length) {
-    const l = espnLs[0], sport = ESPN_SPORT[l.split("/")[0]];
+    let l = espnLs[0];
+    if (l.endsWith("/all")) {
+      const count = new Map<string, number>();
+      for (const m of matches) if (m.L && !m.L.endsWith("friendly")) count.set(m.L, (count.get(m.L) ?? 0) + 1);
+      l = [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? l;
+    }
+    const sport = ESPN_SPORT[l.split("/")[0]];
     const j: any = await cached("roster:" + l + ":" + t, 24 * 3600_000, () => getJson(ESPN + l + "/teams/" + t + "/roster"));
     const flat: any[] = (j?.athletes ?? []).flatMap((a: any) => Array.isArray(a.items) ? a.items : [a]);
     squad = flat.filter((a) => a?.displayName).map((a) => {
@@ -638,6 +659,64 @@ async function next(items: string[]) {
     if (cands[0]) out.push({ t: x.t, m: cands[0] });
   }
   return { at: new Date().toISOString(), next: out };
+}
+
+// ============================================================
+// FAVORITEN (wie Flashscore: nur Teilnehmer, Wettbewerbe automatisch)
+//   GET .../spiel/favs?p=<sport>|<art>|<id>|<hinweis-ligen>&p=…
+//   → { matches: Spiele gestern bis +8 Tage, teams: [{ k, last, next }] }
+// Fußball: Sammel-Spielplan aller Wettbewerbe. US-Sport: Liga des Teams. HockeyWeb: Ligen aus dem Hinweis.
+// Design: docs/specs/2026-11-29-sport-favoriten-design.md
+// ============================================================
+async function favs(items: string[]) {
+  const parts = items.slice(0, 30).map((s) => {
+    const [sport, kind, id, hint] = s.split("|");
+    return { k: s, sport: sport ?? "", kind: kind ?? "", id: id ?? "", ls: (hint ?? "").split(",").filter(Boolean).slice(0, 6) };
+  }).filter((p) => p.id && p.id.length <= 80);
+  const jobs: string[] = [];
+  for (const p of parts) {
+    if (p.sport === "fb") { if (/^\d+$/.test(p.id)) jobs.push(p.k + "\u0001soccer/all"); continue; }
+    for (const l of p.ls) {
+      if (/^hw\/[a-z0-9-]+$/.test(l) || (/^\d+$/.test(p.id) && /^[a-z]+\/[a-z0-9_.]+$/.test(l) && ESPN_SPORT[l.split("/")[0]])) jobs.push(p.k + "\u0001" + l);
+    }
+  }
+  const found = await pool(jobs, 2, async (job) => {
+    const [k, l] = job.split("\u0001");
+    const id = parts.find((p) => p.k === k)!.id;
+    if (l.startsWith("hw/")) {
+      return (await hwGames(l.slice(3)).catch(() => [] as HwGame[])).filter((g) => g.home === id || g.away === id).map((g) => ({ k, m: hwMatch(g, l) }));
+    }
+    const [r, f]: any[] = await Promise.all([
+      cached("sched:" + l + ":" + id, 30 * 60_000, () => getJson(ESPN + l + "/teams/" + id + "/schedule")),
+      cached("fix:" + l + ":" + id, 30 * 60_000, () => getJson(ESPN + l + "/teams/" + id + "/schedule?fixture=true")),
+    ]);
+    const out: { k: string; m: DayMatch }[] = [];
+    for (const ev of [...(r?.events ?? []), ...(f?.events ?? [])]) { const m = evMatch(ev, l); if (m) out.push({ k, m }); }
+    return out;
+  });
+  const all = found.flat();
+  // Spiele rund um jetzt: frischer Stand aus dem Tages-Scoreboard (45 s gespeichert, wie Alle Spiele)
+  const now = Date.now();
+  const hot = [...new Set(all.filter((x) => !x.m.L.startsWith("hw/") && Math.abs(Date.parse(x.m.date) - now) < 4 * 3600_000)
+    .map((x) => x.m.L + "|" + ymd(new Date(x.m.date))))];
+  const fresh = new Map<string, DayMatch>();
+  for (const job of hot.slice(0, 8)) {
+    const [l, d] = job.split("|");
+    for (const m of (await day(l, d, "").catch(() => ({ matches: [] as DayMatch[] }))).matches) fresh.set(m.id, m);
+  }
+  const upd = (m: DayMatch) => { const f = fresh.get(m.id); return f ? { ...f, comp: m.comp } : m; };
+
+  const from = now - 36 * 3600_000, to = now + 8 * 24 * 3600_000;
+  const seen = new Set<string>();
+  const matches = all.map((x) => upd(x.m)).filter((m) => { const t = Date.parse(m.date); return t >= from && t <= to; })
+    .filter((m) => !seen.has(m.id) && seen.add(m.id)).sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+  const teams = parts.map((p) => {
+    const mine = all.filter((x) => x.k === p.k).map((x) => upd(x.m));
+    const past = mine.filter((m) => m.state === "post").sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+    const coming = mine.filter((m) => m.state !== "post").sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+    return { k: p.k, last: past[0], next: coming[0] };
+  });
+  return { at: new Date().toISOString(), matches, teams };
 }
 
 /// HockeyWeb-Tabelle (z. B. Oberliga Süd mit den Selber Wölfen). Jede Zeile: <th> mit Platz, Logo, Name
@@ -727,7 +806,7 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   const url = new URL(req.url);
   const what = url.pathname.split("/").filter(Boolean).pop() ?? "";
-  if (!["match", "table", "teams", "day", "days", "h2h", "team", "cal", "next"].includes(what)) return new Response("Unbekannte Abfrage", { status: 404, headers: cors });
+  if (!["match", "table", "teams", "day", "days", "h2h", "team", "cal", "next", "favs"].includes(what)) return new Response("Unbekannte Abfrage", { status: 404, headers: cors });
   if (!(await keyOk(req.headers.get("x-kueche-key"))) && !(await userOk(req.headers.get("authorization")))) {
     return new Response("Kein Zugang", { status: 401, headers: cors });
   }
@@ -742,6 +821,7 @@ Deno.serve(async (req) => {
       : what === "team" ? await team((q.get("l") ?? "").split(",").filter(Boolean), q.get("t") ?? "")
       : what === "cal" ? await cal(q.get("l") ?? "")
       : what === "next" ? await next(q.getAll("t"))
+      : what === "favs" ? await favs(q.getAll("p"))
       : (q.get("l") ?? "").startsWith("hw/") ? await hwTable(q.get("l") ?? "")
       : await table(q.get("l") ?? "");
   } catch (e) {

@@ -48,8 +48,6 @@ struct SportApp: View {
     enum Tab: Hashable { case games, live, favs, comps }
 
     private var follows: [SportFollow] { SportFavs.list(store) }
-    private var leagues: [String] { SportBucket.leagues(follows) }
-    private var key: String { FeedService.key(leagues) }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -78,9 +76,9 @@ struct SportApp: View {
             if let m = start { SportNav.remember(m) }
             SportFavs.prepare(store)
         }
-        .refreshing(id: key, every: { FeedService.shared.sportInterval(key) }) {
-            await FeedService.shared.loadSport(leagues: leagues)
-            await SportLogos.shared.load(leagues)
+        // Favoriten im Hintergrund aktuell halten (Spielpläne der Teams; früher sport/feed aller Ligen über 8 Tage)
+        .refreshing(id: "app:" + FeedService.favKey(SportFavs.items(follows)), every: { SportFavs.interval(follows) }) {
+            await SportFavs.load(follows)
         }
     }
 
@@ -440,17 +438,13 @@ struct SportGamesList: View {
     private var follows: [SportFollow] { SportFavs.list(store) }
     /// Live zeigt standardmäßig alle Sportarten (Carl, 29.11.)
     private var current: String { sport ?? "all" }
-    private var leagues: [String] { mode == .favs ? SportBucket.leagues(follows) : SportPick.leagues(current, feed.catalog) }
-    private var key: String { FeedService.key(leagues) }
-    /// Favoriten: Tag für Tag (heute und gestern zuerst, dann die nächsten 7 Tage)
-    private static let favDays = [0, -1, 1, 2, 3, 4, 5, 6, 7]
-    /// Live: nur heute (und gestern, für Spiele über Mitternacht) aus „spiel/days“; Favoriten: dasselbe für gestern bis +7.
-    /// Erst wenn heute und gestern da sind, gilt die Liste als geladen (sonst springt sie beim Nachladen von gestern).
+    private var leagues: [String] { mode == .favs ? [] : SportPick.leagues(current, feed.catalog) }
+    private var key: String { mode == .favs ? "favs:" + FeedService.favKey(SportFavs.items(follows) + SportFavs.otherLeagues(follows)) : FeedService.key(leagues) }
+    /// Live: nur heute (und gestern, für Spiele über Mitternacht) aus „spiel/days“.
+    /// Favoriten: Spielpläne der Teams (alle Wettbewerbe) und Tennis/F1 der Spieler und Fahrer, gestern bis +7.
     private var loaded: [Match]? {
         if mode == .favs {
-            guard let today = SportPick.games(leagues, day: 0, feed: feed),
-                  let yesterday = SportPick.games(leagues, day: -1, feed: feed) else { return nil }
-            return yesterday + today + Self.favDays.dropFirst(2).flatMap { SportPick.games(leagues, day: $0, feed: feed) ?? [] }
+            return SportFavs.games(follows, feed)?.filter { (-1...7).contains(Fmt.dayDiff($0.start)) }
         }
         guard let today = SportPick.games(leagues, day: 0, feed: feed) else { return nil }
         return today + (SportPick.games(leagues, day: -1, feed: feed) ?? [])
@@ -482,24 +476,22 @@ struct SportGamesList: View {
             }
         }
         .task { if feed.catalog.isEmpty { await feed.loadCatalog() } }
-        .refreshing(id: key, every: { mode == .live ? min(30, SportPick.interval(leagues, day: 0)) : SportPick.interval(leagues, day: 0) }) {
-            guard !leagues.isEmpty else { return }
+        .refreshing(id: key, every: { mode == .live ? min(30, SportPick.interval(leagues, day: 0)) : SportFavs.interval(follows) }) {
             if mode == .live {
+                guard !leagues.isEmpty else { return }
                 await SportPick.load(leagues, day: 0)
                 // Gestern nur einmal (für Spiele, die über Mitternacht laufen)
                 await FeedService.shared.loadDayFeed(leagues: leagues, date: SportPick.date(-1))
             } else {
-                // Heute samt Tennis/F1 und Wappen zuerst, dann Tag für Tag (zukünftige Tage lädt der Feed höchstens alle 10 min neu)
-                await SportPick.load(leagues, day: 0)
-                for d in Self.favDays.dropFirst() { await FeedService.shared.loadDayFeed(leagues: leagues, date: SportPick.date(d)) }
+                await SportFavs.load(follows)
             }
         }
     }
 
     @ViewBuilder private var rows: some View {
-        if mode == .favs && follows.isEmpty {
-            Section { Text("Noch keine Favoriten. Setz einen Stern an einer Mannschaft oder einem Wettbewerb.").foregroundColor(Theme.secondary) }
-        } else if leagues.isEmpty || loaded == nil {
+        if mode == .favs && SportFavs.people(follows).isEmpty {
+            Section { Text("Noch keine Favoriten. Setz einen Stern an einem Team oder Spieler – oder füge unter „Teams“ eines hinzu.").foregroundColor(Theme.secondary) }
+        } else if (mode == .live && leagues.isEmpty) || loaded == nil {
             Section { ProgressView().frame(maxWidth: .infinity) }
         } else {
             let list = shown
@@ -649,21 +641,21 @@ struct SportGameLine: View {
 @available(iOS 16, *)
 struct SportFavoritesView: View {
     @EnvironmentObject var store: AppStore
-    @State private var part = 0       // 0 Spiele · 1 Teams & Wettbewerbe verwalten
+    @State private var part = 0       // 0 Spiele · 1 Teams (wie Flashscore: Spiele und Teams/Spieler)
 
     var body: some View {
         Group {
             if part == 0 {
                 SportGamesList(mode: .favs)
             } else {
-                SportFollowView(config: SportFavs.binding(store))
+                SportFavTeamsView()
             }
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Picker("", selection: $part) {
                     Text("Spiele").tag(0)
-                    Text("Verwalten").tag(1)
+                    Text("Teams").tag(1)
                 }
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 240)

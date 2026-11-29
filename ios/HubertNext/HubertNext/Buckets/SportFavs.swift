@@ -50,9 +50,10 @@ enum SportFavs {
             }
             store.updateConfig(first.id) { $0["favMerged"] = .bool(true) }
         }
-        // Gemerkte Einzelspiele gibt es nicht mehr – Sterne gelten Mannschaften (Carl, 29.11.)
+        // Gemerkte Einzelspiele gibt es nicht mehr – Sterne gelten Mannschaften (Carl, 29.11.);
+        // „Deutschland im Tennis“ (Länder) fällt weg – Spielern folgt man einzeln (Carl, 29.11.)
         let before = list.count
-        list.removeAll { $0.kind == "match" }
+        list.removeAll { $0.kind == "match" || $0.kind == "country" }
         if list.count != before { changed = true }
         if changed || (all.count > 1 && all.dropFirst().contains { SportBucket.follows($0.config).map(\.uid) != list.map(\.uid) }) {
             save(store, list)
@@ -88,19 +89,66 @@ enum SportFavs {
         save(store, list)
     }
 
+    // MARK: Spiele der Favoriten (Design: docs/specs/2026-11-29-sport-favoriten-design.md)
+
+    /// Mannschaftssport: Spiele kommen aus „spiel/favs“ (Spielplan des Teams, alle Wettbewerbe)
+    static func participants(_ list: [SportFollow]) -> [SportFollow] {
+        list.filter { ($0.kind == "team" || $0.kind == "nat") && $0.sport != "tn" && $0.sport != "f1" }
+    }
+    /// Teilnehmer, denen man folgt (für Hinweise „noch keine Favoriten“)
+    static func people(_ list: [SportFollow]) -> [SportFollow] {
+        list.filter { ["team", "nat", "player", "driver"].contains($0.kind) }
+    }
+    /// „Sportart|Art|ID|Ligen“ – Fußball braucht keine Ligen (Sammel-Spielplan), sonst Liga des Teams
+    static func item(_ f: SportFollow) -> String {
+        [f.sport, f.kind, f.ref, f.sport == "fb" ? "" : f.leagues.joined(separator: ",")].joined(separator: "|")
+    }
+    static func items(_ list: [SportFollow]) -> [String] { participants(list).prefix(30).map(item) }
+    /// Tennis und Formel 1 aus „sport/feed“ (je ein Abruf pro Tour)
+    static func otherLeagues(_ list: [SportFollow]) -> [String] {
+        var seen = Set<String>()
+        return list.filter { $0.kind == "player" || $0.kind == "driver" }
+            .flatMap { $0.kind == "driver" ? ["f1"] : $0.leagues }
+            .filter { seen.insert($0).inserted }
+    }
+
+    /// Alle Spiele der Favoriten (gestern bis +8 Tage); nil = noch nicht geladen
+    static func games(_ list: [SportFollow], _ feed: FeedService) -> [Match]? {
+        let its = items(list), other = otherLeagues(list)
+        let a: [Match]? = its.isEmpty ? [] : feed.favFeeds[FeedService.favKey(its)]?.matches
+        let b: [Match]? = other.isEmpty ? [] : feed.sportFeeds[FeedService.key(other)].map { SportBucket.filter($0.matches, list) }
+        guard let x = a, let y = b else { return nil }
+        var seen = Set<String>()
+        return (x + y).filter { seen.insert($0.id).inserted }
+    }
+
+    /// Letztes und nächstes Spiel je Team (Reiter „Teams“, Kachel „Deine Teams“)
+    static func team(_ f: SportFollow, _ list: [SportFollow], _ feed: FeedService) -> FavFeed.Team? {
+        feed.favFeeds[FeedService.favKey(items(list))]?.teams.first { $0.k == item(f) }
+    }
+
+    static func load(_ list: [SportFollow]) async {
+        let feed = FeedService.shared
+        await feed.loadFavs(items(list))
+        let other = otherLeagues(list)
+        if !other.isEmpty { await feed.loadSport(leagues: other) }
+        await SportLogos.shared.load(Array(Set((games(list, feed) ?? []).compactMap(\.L))))
+    }
+
+    static func interval(_ list: [SportFollow]) -> TimeInterval {
+        let other = otherLeagues(list)
+        return min(FeedService.shared.favInterval(items(list)), other.isEmpty ? 600 : FeedService.shared.sportInterval(FeedService.key(other)))
+    }
+
     static func isLeague(_ list: [SportFollow], _ id: String) -> Bool {
         list.contains { $0.isLeague && $0.ref == id }
     }
 
-    /// Stern an einem Wettbewerb – mit derselben Voreinstellung wie beim Stöbern (Europapokal: erst nur deutsche Vereine)
+    /// Stern an einem Wettbewerb = „Meine Wettbewerbe“ (oben in Alle Spiele, nicht in den Favoriten – wie Flashscore)
     static func toggleLeague(_ store: AppStore, _ id: String, kind: String?) {
         var list = self.list(store)
         if isLeague(list, id) { list.removeAll { $0.isLeague && $0.ref == id } }
-        else {
-            let sp = SportBucket.sport(of: id)
-            let de = kind == "intl" || (sp == "tn")
-            list.append(SportBucket.league(id, mode: de ? "de" : "all"))
-        }
+        else { list.append(SportBucket.league(id)) }
         save(store, list)
     }
 }

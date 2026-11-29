@@ -119,7 +119,7 @@ struct SportFollowView: View {
         do {
             let r = try await feed.searchSport(q)
             guard !Task.isCancelled else { return }
-            hits = r; failed = false
+            hits = r.filter { $0.kind != "country" }; failed = false   // Länder folgen gibt es nicht mehr (Carl, 29.11.)
         } catch {
             guard !Task.isCancelled else { return }
             hits = []; failed = true
@@ -228,16 +228,11 @@ struct FollowEditView: View {
     static func summary(_ f: SportFollow) -> String {
         let sport = SportBucket.sportName[f.sport] ?? ""
         switch f.kind {
-        case "league":
-            if f.sport == "f1" { return "Alle Rennen" }
-            if f.mode == "de" { return f.sport == "tn" ? "Deutsche & Endspiele" : "Nur Spiele deutscher Vereine" }
-            return sport + " · alle Spiele"
+        case "league": return sport + " · Wettbewerb, oben in Alle Spiele"
         case "driver": return "Formel 1 · Fahrer"
-        case "country": return f.sub
-        default:
-            let names = f.leagues.map { SportBucket.leagueName($0) }
-            if f.kind == "nat" && f.sport == "fb" { return "Fußball · alle Länderspiele" }
-            return sport + " · " + names.prefix(2).joined(separator: ", ") + (names.count > 2 ? " +\(names.count - 2)" : "")
+        case "player": return sport + " · Spieler"
+        case "nat": return sport + " · Nationalmannschaft, alle Spiele"
+        default: return sport + " · alle Wettbewerbe"
         }
     }
 
@@ -248,12 +243,8 @@ struct FollowEditView: View {
         return all
     }
 
-    private var modes: [(String, String)] {
-        guard let f = follow, f.isLeague, f.sport != "f1" else { return [] }
-        if f.sport == "tn" { return [("all", "Alle Spiele"), ("de", "Nur Deutsche & Endspiele")] }
-        if SportBucket.intlLeagues.contains(f.ref) { return [("all", "Alle Spiele"), ("de", "Nur Spiele deutscher Vereine")] }
-        return []
-    }
+    /// Keine Auswahl mehr je Favorit: Wettbewerbe ermittelt Hubert selbst (Design 2026-11-29-sport-favoriten)
+    private var modes: [(String, String)] { [] }
 
     var body: some View {
         List {
@@ -276,27 +267,11 @@ struct FollowEditView: View {
                     }
                 }
 
-                if !f.isLeague && f.kind != "driver" {
-                    let list = candidates(f)
-                    if list.count > 1 {
-                        Section {
-                            ForEach(list) { l in
-                                let on = f.leagues.contains(l.id)
-                                check(l.name, on: on) {
-                                    update { x in
-                                        if on { if x.leagues.count > 1 { x.leagues.removeAll { $0 == l.id } } }
-                                        else { x.leagues.append(l.id) }
-                                    }
-                                }
-                            }
-                        } header: {
-                            Text("Wettbewerbe")
-                        } footer: {
-                            Text(f.kind == "player" || f.kind == "country"
-                                 ? "Hubert zeigt die Matches in den markierten Touren."
-                                 : "Hubert zeigt die Spiele in allen markierten Wettbewerben – auch wenn der Verein dort gerade nicht spielt, schadet ein Haken nicht.")
-                        }
-                    }
+                Section {
+                    Text(f.isLeague
+                         ? "Steht oben in „Alle Spiele“ und im Reiter Wettbewerbe. Die Spiele erscheinen nicht in den Favoriten – dafür einem Team folgen."
+                         : "Hubert zeigt alle Spiele – in jedem Wettbewerb, auch Pokal, Europapokal und Testspiele.")
+                        .font(.subheadline).foregroundColor(Theme.secondary)
                 }
 
                 Section {

@@ -55,17 +55,20 @@ struct SportTeamView: View {
     private var side: Match.Side {
         Match.Side(n: name, id: team, full: name, c: nil, score: nil, win: nil, sets: nil, tb: nil, r: nil)
     }
-    /// Wettbewerbe des Teams: wie beim Folgen gespeichert, sonst Liga + Pokal + Europapokal
+    /// Wettbewerbe des Teams: Fußball über den Sammel-Spielplan aller Wettbewerbe (Liga, Pokal, Europapokal,
+    /// Testspiele), sonst die Liga(en) des Teams
     private var leagues: [String] {
+        if sport == "fb" { return ["soccer/all"] }
         if let f = follows.first(where: { !$0.isLeague && $0.kind != "match" && $0.matches(side) }), !f.leagues.isEmpty { return f.leagues }
-        return SportBucket.defaultLeagues(team: league, nat: nat)
+        return [league]
     }
     private var key: String { FeedService.teamKey(leagues, team) }
     private var page: TeamPage? { feed.teamPages[key] }
     /// Tabelle: nur die des ersten Wettbewerbs mit Tabelle (Europapokal-Tabellen laden die Form aller Teams – zu viele Abrufe)
     private var tableLeague: String? {
         let cands = [league] + leagues
-        return cands.first { ($0.hasPrefix("soccer/") && !$0.contains("pokal") && !SportBucket.intlLeagues.contains($0) && !nat) || $0.hasPrefix("hw/") }
+        return cands.first { ($0.hasPrefix("soccer/") && !$0.hasSuffix("/all") && !$0.contains("pokal") && !$0.contains("friendly")
+                              && !SportBucket.intlLeagues.contains($0) && !nat) || $0.hasPrefix("hw/") }
     }
     private var table: LeagueTable? {
         guard let l = tableLeague, let t = feed.tables[l], !t.isEmpty, t.row(team) != nil else { return nil }
@@ -74,7 +77,7 @@ struct SportTeamView: View {
     private var follow: SportFollow {
         SportFollow(kind: nat ? "nat" : "team", ref: team, name: name, sport: sport, emoji: SportBucket.emoji[sport] ?? "🏆",
                     sub: (SportBucket.sportName[sport] ?? "") + " · " + (nat ? "Nationalmannschaft" : SportBucket.leagueName(league)),
-                    leagues: leagues)
+                    leagues: sport == "fb" ? SportBucket.defaultLeagues(team: league, nat: nat) : leagues)
     }
 
     private var tabs: [Tab] {
@@ -85,10 +88,17 @@ struct SportTeamView: View {
     }
     private var current: Tab { tabs.contains(tab) ? tab : .results }
 
-    /// Wettbewerbe, in denen das Team Spiele hat (Reihenfolge wie gespeichert)
+    /// Wettbewerbe, in denen das Team Spiele hat (Reihenfolge: zuerst der mit den meisten Spielen)
     private var comps: [String] {
-        let have = Set((page?.matches ?? []).compactMap(\.L))
-        return leagues.filter { have.contains($0) }
+        var count: [String: Int] = [:]
+        for m in page?.matches ?? [] { if let l = m.L { count[l, default: 0] += 1 } }
+        return count.keys.sorted { (count[$0] ?? 0, $1) > (count[$1] ?? 0, $0) }
+    }
+    /// Name eines Wettbewerbs; außerhalb des Katalogs (Testspiel, Supercup) der Name aus dem Spiel
+    private func compName(_ l: String) -> String {
+        let n = SportBucket.leagueName(l)
+        guard n == l else { return n }
+        return page?.matches.first { $0.L == l }?.comp ?? l
     }
     private func filtered(_ list: [Match]) -> [Match] {
         guard let c = comp, comps.contains(c) else { return list }
@@ -174,7 +184,7 @@ struct SportTeamView: View {
                 HStack(spacing: 8) {
                     SportChip(title: "Alle", on: comp == nil) { withAnimation { comp = nil } }
                     ForEach(comps, id: \.self) { c in
-                        SportChip(title: SportBucket.leagueName(c), on: comp == c) { withAnimation { comp = c } }
+                        SportChip(title: compName(c), on: comp == c) { withAnimation { comp = c } }
                     }
                 }
                 .padding(.vertical, 2)
@@ -193,7 +203,7 @@ struct SportTeamView: View {
             Section(header: Text(mo)) {
                 ForEach(list.filter { SportDates.month.string(from: $0.start) == mo }) { m in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(SportDates.day.string(from: m.start) + " · " + SportBucket.leagueName(m.L ?? league))
+                        Text(SportDates.day.string(from: m.start) + " · " + compName(m.L ?? league))
                             .font(.caption).foregroundColor(Theme.secondary)
                         SportGameRow(match: m, follows: follows)
                     }
@@ -397,5 +407,87 @@ struct SportLeagueView: View {
         ForEach(Array(t.groups.enumerated()), id: \.offset) { _, g in
             TableSection(table: t, group: g, title: g.n ?? SportBucket.leagueName(league), favs: favs, wide: hSize == .regular)
         }
+    }
+}
+
+// MARK: Favoriten – Reiter „Teams“ (wie Flashscore: Teams und Spieler mit letztem und nächstem Spiel)
+
+@available(iOS 16, *)
+struct SportFavTeamsView: View {
+    @EnvironmentObject var store: AppStore
+    @ObservedObject private var feed = FeedService.shared
+
+    private var follows: [SportFollow] { SportFavs.list(store) }
+    private var people: [SportFollow] { SportFavs.people(follows) }
+
+    var body: some View {
+        List {
+            if people.isEmpty {
+                Section { Text("Du folgst noch keinem Team und keinem Spieler.").foregroundColor(Theme.secondary) }
+            }
+            ForEach(SportBucket.order.filter { s in people.contains { $0.sport == s } }, id: \.self) { s in
+                Section(header: Text((SportBucket.emoji[s] ?? "") + " " + (SportBucket.sportName[s] ?? s))) {
+                    ForEach(people.filter { $0.sport == s }, id: \.uid) { f in row(f) }
+                        .onDelete { idx in remove(people.filter { $0.sport == s }, idx) }
+                }
+            }
+            Section {
+                NavigationLink(destination: SportFollowView(config: SportFavs.binding(store))) {
+                    Label("Team oder Spieler hinzufügen", systemImage: "plus")
+                }
+            } footer: {
+                Text("Wettbewerbe markierst du mit dem Stern im Reiter Wettbewerbe – sie stehen dann oben in „Alle Spiele“.")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .refreshing(id: "favteams:" + FeedService.favKey(SportFavs.items(follows)), every: { SportFavs.interval(follows) }) {
+            await SportFavs.load(follows)
+        }
+    }
+
+    private func remove(_ list: [SportFollow], _ idx: IndexSet) {
+        let gone = Set(idx.map { list[$0].uid })
+        SportFavs.save(store, follows.filter { !gone.contains($0.uid) })
+    }
+
+    @ViewBuilder private func row(_ f: SportFollow) -> some View {
+        let info = SportFavs.team(f, follows, feed)
+        let league = info?.next?.L ?? info?.last?.L ?? f.leagues.first
+        let side = Match.Side(n: f.name, id: f.ref, full: f.name, c: nil, score: nil, win: nil, sets: nil, tb: nil, r: nil)
+        let content = HStack(spacing: 12) {
+            if f.kind == "team" || f.kind == "nat" {
+                TeamLogo(league: league, side: side, size: 34)
+            } else {
+                Text(f.emoji).font(.system(size: 20)).frame(width: 34, height: 34)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(f.name).fontWeight(.semibold).lineLimit(1)
+                if let m = info?.last { Text(line(m, f, past: true)).font(.caption).foregroundColor(Theme.secondary).lineLimit(1) }
+                if let m = info?.next { Text(line(m, f, past: false)).font(.caption).foregroundColor(m.isLive ? .red : Theme.secondary).lineLimit(1) }
+                if info == nil { Text(FollowEditView.summary(f)).font(.caption).foregroundColor(Theme.secondary).lineLimit(1) }
+            }
+        }
+        if SportFavs.participants([f]).isEmpty || league == nil {
+            content
+        } else if let l = league {
+            NavigationLink(value: SportRoute.team(l, f.ref, f.name)) { content }
+        }
+    }
+
+    private static let when: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "de_DE"); f.dateFormat = "EE dd.MM., HH:mm"; return f
+    }()
+    private static let day: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "de_DE"); f.dateFormat = "EE dd.MM."; return f
+    }()
+
+    /// „Zuletzt: 3:1 gegen HSV · Sa 28.11.“ bzw. „Als Nächstes: Fr 04.12., 20:30 · gegen Paderborn“
+    private func line(_ m: Match, _ f: SportFollow, past: Bool) -> String {
+        let home = f.matches(m.a)
+        let own = home ? m.a : m.b, opp = home ? m.b : m.a
+        let vs = (home ? "gegen " : "bei ") + opp.n
+        if m.isLive { return "Live: \(own.score ?? "-"):\(opp.score ?? "-") " + vs }
+        if past { return "Zuletzt: \(own.score ?? "-"):\(opp.score ?? "-") " + vs + " · " + Self.day.string(from: m.start) }
+        return "Als Nächstes: " + Self.when.string(from: m.start) + " · " + vs
     }
 }

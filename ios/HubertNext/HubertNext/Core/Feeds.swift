@@ -225,6 +225,13 @@ struct TeamPage: Decodable {
     let squad: [Player]
 }
 
+/// Favoriten (wie Flashscore: nur Teilnehmer): Spiele gestern bis +8 Tage, letztes und nächstes Spiel je Teilnehmer
+struct FavFeed: Decodable {
+    struct Team: Decodable { let k: String; let last: Match?; let next: Match? }
+    let matches: [Match]
+    let teams: [Team]
+}
+
 /// Nächstes Spiel je Team (Sport-Kachel)
 struct NextGames: Decodable {
     struct Item: Decodable { let t: String; let m: Match }
@@ -345,6 +352,9 @@ final class FeedService: ObservableObject {
         for (k, list) in dayFeeds {
             if let m = list.first(where: { $0.id == id }), (dayFeedAt[k] ?? .distantPast) >= bestAt { best = m; bestAt = dayFeedAt[k] ?? .distantPast }
         }
+        for (k, f) in favFeeds {
+            if let m = f.matches.first(where: { $0.id == id }), (favAt[k] ?? .distantPast) >= bestAt { best = m; bestAt = favAt[k] ?? .distantPast }
+        }
         for (k, p) in teamPages {
             if let m = p.matches.first(where: { $0.id == id }), (teamAt[k] ?? .distantPast) >= bestAt { best = m; bestAt = teamAt[k] ?? .distantPast }
         }
@@ -438,6 +448,30 @@ final class FeedService: ObservableObject {
                                                        URLQueryItem(name: "t", value: team)])
             teamAt[k] = Date()
         } catch { print("Team:", team, error) }
+    }
+
+    /// Favoriten je Auswahl (Schlüssel: die Teilnehmer, mit „#“ verbunden)
+    @Published private(set) var favFeeds: [String: FavFeed] = [:]
+    private var favAt: [String: Date] = [:]
+    static func favKey(_ items: [String]) -> String { items.joined(separator: "#") }
+
+    /// Läuft ein Spiel der Favoriten, alle 30 s, sonst alle 2 Minuten
+    func favInterval(_ items: [String]) -> TimeInterval {
+        let now = Date()
+        let hot = favFeeds[Self.favKey(items)]?.matches.contains {
+            $0.isLive || ($0.state == "pre" && $0.start < now.addingTimeInterval(300) && $0.start > now.addingTimeInterval(-3 * 3600))
+        } ?? false
+        return hot ? 30 : 120
+    }
+
+    func loadFavs(_ items: [String]) async {
+        guard !items.isEmpty else { return }
+        let k = Self.favKey(items)
+        if let t = favAt[k], Date().timeIntervalSince(t) < favInterval(items) - 2 { return }
+        do {
+            favFeeds[k] = try await spielGet("favs", items.map { URLQueryItem(name: "p", value: $0) })
+            favAt[k] = Date()
+        } catch { print("Favoriten:", error) }
     }
 
     /// Nächste Spiele der Teams, denen man folgt – je Auswahl („132@soccer/ger.1,…|…“)

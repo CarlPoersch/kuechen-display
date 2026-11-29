@@ -183,26 +183,18 @@ enum SportBucket {
     // MARK: Filtern
 
     /// Soll das Spiel gezeigt werden? Ligen: alle (bzw. deutsche) Spiele; sonst nur mit Favorit
+    /// Favoriten wie bei Flashscore: nur Teilnehmer (Team, Spieler, Fahrer) – egal in welchem Wettbewerb.
+    /// Wettbewerbe mit Stern stehen nur oben in „Alle Spiele“ (Design: 2026-11-29-sport-favoriten-design.md)
     static func shows(_ m: Match, _ f: [SportFollow]) -> Bool {
-        let L = m.L ?? ""
-        if m.isRace { return f.contains { $0.leagues.contains(L) } }
-        return f.contains { x in
-            if x.kind == "match" { return x.ref == m.id }   // gemerktes Spiel (Stern am Spiel)
-            guard x.leagues.contains(L) else { return false }
-            if x.isLeague {
-                guard x.mode == "de" else { return true }
-                return m.sport == "tn" ? (m.a.c == "GER" || m.b.c == "GER" || m.late == true) : m.de == true
-            }
-            return x.matches(m.a) || x.matches(m.b)
-        }
+        if m.isRace { return f.contains { $0.kind == "driver" } }
+        return isFav(m.a, in: m, f) || isFav(m.b, in: m, f)
     }
 
     static func filter(_ all: [Match], _ f: [SportFollow]) -> [Match] { all.filter { shows($0, f) } }
 
-    /// Favorit = Verein, Team, Sportler oder Land, dem man folgt (ganze Ligen zählen nicht)
+    /// Favorit = Verein, Team oder Sportler, dem man folgt – in jedem Wettbewerb seiner Sportart
     static func isFav(_ s: Match.Side, in m: Match, _ f: [SportFollow]) -> Bool {
-        let L = m.L ?? ""
-        return f.contains { !$0.isLeague && $0.kind != "match" && $0.leagues.contains(L) && $0.matches(s) }
+        f.contains { ["team", "nat", "player", "driver"].contains($0.kind) && $0.sport == m.sport && $0.matches(s) }
     }
 
     static func favDriver(_ id: String?, _ f: [SportFollow]) -> Bool {
@@ -269,29 +261,17 @@ struct SportGlance: View {
     /// Ab iOS 16: Tipp auf ein Spiel öffnet die Sport-App direkt auf diesem Spiel
     @State private var openMatch: Match?
 
-    private var leagues: [String] { SportBucket.leagues(follows) }
-    private var key: String { FeedService.key(leagues) }
-    /// Teams, denen man folgt (Mannschaftssport): je „Team@Wettbewerb,…“ für „Deine Teams“
-    private var nextItems: [String] {
-        follows.filter { ($0.kind == "team" || $0.kind == "nat") && $0.sport != "tn" && $0.sport != "f1" && !$0.leagues.isEmpty }
-            .prefix(8).map { $0.ref + "@" + $0.leagues.prefix(4).joined(separator: ",") }
-    }
-    private var nextKey: String { nextItems.joined(separator: "|") }
-    /// Gestern, heute, morgen – statt 8 Tage auf einmal (die ganze Woche löste am 29.11. die ESPN-Sperre aus).
-    /// Was später kommt, zeigt „Deine Teams“.
+    /// Dieselben Favoriten wie in der Sport-App (nur Teams, Spieler, Fahrer – Design 2026-11-29-sport-favoriten)
+    private var key: String { FeedService.favKey(SportFavs.items(follows) + SportFavs.otherLeagues(follows)) }
+    /// Gestern, heute, morgen; was später kommt, zeigt „Deine Teams“
     private var recent: [Match]? {
-        guard let today = SportPick.games(leagues, day: 0, feed: feed) else { return nil }
-        return (SportPick.games(leagues, day: -1, feed: feed) ?? []) + today + (SportPick.games(leagues, day: 1, feed: feed) ?? [])
+        SportFavs.games(follows, feed)?.filter { (-1...1).contains(Fmt.dayDiff($0.start)) }
     }
 
     var body: some View {
         content
-            .refreshing(id: key + "#" + nextKey, every: { min(SportPick.interval(leagues, day: 0), 300) }) {
-                guard !leagues.isEmpty else { return }
-                await SportPick.load(leagues, day: 0)
-                await FeedService.shared.loadDayFeed(leagues: leagues, date: SportPick.date(-1))
-                await FeedService.shared.loadDayFeed(leagues: leagues, date: SportPick.date(1))
-                await FeedService.shared.loadNext(nextItems)
+            .refreshing(id: "glance:" + key, every: { SportFavs.interval(follows) }) {
+                await SportFavs.load(follows)
             }
             .fullScreenCover(item: $openMatch) { m in
                 if #available(iOS 16, *) { SportApp(start: m).environmentObject(store) }
@@ -305,7 +285,7 @@ struct SportGlance: View {
         var fresh: [String: Match] = [:]
         for m in rec { fresh[m.id] = m }
         var mine: [Match] = []
-        for n in feed.nextGames[nextKey] ?? [] {
+        for n in SportFavs.participants(follows).compactMap({ SportFavs.team($0, follows, feed)?.next }) {
             let m = fresh[n.id] ?? n
             if m.isLive || m.state == "post" || mine.contains(where: { $0.id == m.id }) { continue }
             mine.append(m)
@@ -332,8 +312,8 @@ struct SportGlance: View {
     }
 
     @ViewBuilder private var content: some View {
-        if follows.isEmpty {
-            Text("Folge Vereinen, Sportlern oder Ligen – über den Regler oben rechts").foregroundColor(Theme.secondary)
+        if SportFavs.people(follows).isEmpty {
+            Text("Folge Teams oder Sportlern – über den Regler oben rechts").foregroundColor(Theme.secondary)
         } else if let rec = recent {
             let arranged = arrange(rec)
             let list = arranged.0, mineIDs = arranged.1
