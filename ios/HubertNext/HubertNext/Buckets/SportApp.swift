@@ -2,8 +2,9 @@ import SwiftUI
 
 // ============================================================
 // Sport-App (ab iOS 16) – aufgebaut wie Flashscore:
-// Vollbild mit Leiste unten (Spiele · Live · Favoriten · Wettbewerbe),
-// jeder Reiter mit eigenem Verlauf; iPad: Liste links, Seite rechts.
+// Vollbild mit Leiste unten (Alle Spiele · Live · Favoriten · Wettbewerbe),
+// jeder Reiter mit eigenem Verlauf. Auch auf dem iPad alles untereinander
+// (keine Seitenleiste, Carl 29.11.).
 // Design: docs/specs/2026-11-29-sport-app-etappe1-design.md
 // Auf iOS 15 (Küchen-iPad) bleibt die bisherige Sport-Ansicht.
 // ============================================================
@@ -38,23 +39,23 @@ struct SportApp: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            SportColumn(title: "Spiele", start: start.map { SportRoute.match($0.id) }, close: close) { sel in
-                SportGamesList(mode: .games, selection: sel)
+            SportColumn(title: "Alle Spiele", start: start.map { SportRoute.match($0.id) }, close: close) {
+                SportGamesList(mode: .all)
             }
-            .tabItem { Label("Spiele", systemImage: "sportscourt") }.tag(Tab.games)
+            .tabItem { Label("Alle Spiele", systemImage: "sportscourt") }.tag(Tab.games)
 
-            SportColumn(title: "Live", close: close) { sel in
-                SportGamesList(mode: .live, selection: sel)
+            SportColumn(title: "Live", close: close) {
+                SportGamesList(mode: .live)
             }
             .tabItem { Label("Live", systemImage: "dot.radiowaves.left.and.right") }.tag(Tab.live)
 
-            SportColumn(title: "Favoriten", close: close) { sel in
-                SportFavoritesView(selection: sel)
+            SportColumn(title: "Favoriten", close: close) {
+                SportFavoritesView()
             }
             .tabItem { Label("Favoriten", systemImage: "star") }.tag(Tab.favs)
 
-            SportColumn(title: "Wettbewerbe", close: close) { sel in
-                SportCompetitionsView(selection: sel)
+            SportColumn(title: "Wettbewerbe", close: close) {
+                SportCompetitionsView()
             }
             .tabItem { Label("Wettbewerbe", systemImage: "trophy") }.tag(Tab.comps)
         }
@@ -72,58 +73,30 @@ struct SportApp: View {
     private func close() { dismiss() }
 }
 
-/// Ein Reiter: iPhone = Stapel, iPad (breit) = Liste links und Seite rechts
+/// Ein Reiter mit eigenem Verlauf – auf iPhone und iPad untereinander
 @available(iOS 16, *)
 struct SportColumn<Content: View>: View {
     let title: String
     var start: SportRoute? = nil
     let close: () -> Void
-    @ViewBuilder let content: (Binding<SportRoute?>?) -> Content
+    @ViewBuilder let content: () -> Content
 
-    @Environment(\.horizontalSizeClass) private var hSize
-    @State private var selection: SportRoute?
     @State private var path = NavigationPath()
     @State private var started = false
 
     var body: some View {
-        Group {
-            if hSize == .regular {
-                NavigationSplitView {
-                    content($selection)
-                        .navigationTitle(title)
-                        .toolbar { closeButton }
-                } detail: {
-                    NavigationStack(path: $path) {
-                        Group {
-                            if let s = selection {
-                                SportDestination(route: s)
-                            } else {
-                                Text("Wähle links ein Spiel").foregroundColor(Theme.secondary)
-                            }
-                        }
-                        .navigationDestination(for: SportRoute.self) { SportDestination(route: $0) }
-                    }
+        NavigationStack(path: $path) {
+            content()
+                .navigationTitle(title)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarLeading) { Button("Schließen", action: close) }
                 }
-                .onChange(of: selection) { _ in path = NavigationPath() }
-            } else {
-                NavigationStack(path: $path) {
-                    content(nil)
-                        .navigationTitle(title)
-                        .toolbar { closeButton }
-                        .navigationDestination(for: SportRoute.self) { SportDestination(route: $0) }
-                }
-            }
+                .navigationDestination(for: SportRoute.self) { SportDestination(route: $0) }
         }
         .onAppear {
             guard !started, let s = start else { return }
             started = true
-            if hSize == .regular { selection = s } else { path.append(s) }
-        }
-    }
-
-    private var closeButton: some ToolbarContent {
-        ToolbarItem(placement: .navigationBarLeading) {
-            Button("Schließen", action: close)
+            path.append(s)
         }
     }
 }
@@ -159,7 +132,7 @@ struct SportGroup: Identifiable {
 }
 
 enum SportGrouping {
-    /// Wettbewerbe mit Favoriten-Spielen zuerst, dann deutsche, dann der Rest (nach erstem Anstoß)
+    /// Favoriten-Wettbewerbe und Wettbewerbe mit Favoriten-Spielen zuerst, dann deutsche, dann der Rest (nach erstem Anstoß)
     static func groups(_ list: [Match], _ follows: [SportFollow]) -> [SportGroup] {
         let by = Dictionary(grouping: list) { $0.L ?? $0.lg ?? $0.comp }
         let groups = by.map { k, v in
@@ -167,7 +140,7 @@ enum SportGrouping {
                        matches: v.sorted { $0.start < $1.start })
         }
         func rank(_ g: SportGroup) -> Int {
-            if g.matches.contains(where: { SportBucket.isFav($0, follows) }) { return 0 }
+            if follows.contains(where: { $0.isLeague && $0.ref == g.id }) || g.matches.contains(where: { SportBucket.isFav($0, follows) }) { return 0 }
             if g.id.contains("ger") || g.id.hasPrefix("hw/") { return 1 }
             return 2
         }
@@ -181,55 +154,73 @@ enum SportGrouping {
 
 @available(iOS 16, *)
 struct SportGamesList: View {
-    enum Mode { case games, live, favs }
+    /// all = Alle Spiele (eine Sportart, alle Wettbewerbe, ein Tag) · live = laufende Spiele der Sportart ·
+    /// favs = nur Favoriten (Teams, Wettbewerbe, gemerkte Spiele), alle Tage untereinander nach Datum und Uhrzeit
+    enum Mode { case all, live, favs }
     let mode: Mode
-    let selection: Binding<SportRoute?>?
 
     @EnvironmentObject var store: AppStore
     @ObservedObject private var feed = FeedService.shared
     @State private var day = 0                       // 0 = heute, -1 = gestern …
+    @State private var sport: String?                // Filter Sportart (nil = noch nicht gewählt)
     @State private var collapsed: Set<String> = []
 
     private var follows: [SportFollow] { SportFavs.list(store) }
-    private var key: String { FeedService.key(SportBucket.leagues(follows)) }
-    private var all: [Match] { SportBucket.filter(feed.sportFeeds[key]?.matches ?? [], follows) }
+
+    /// Gewählte Sportart: zuerst die des ersten Favoriten, sonst Fußball
+    private var currentSport: String {
+        if let s = sport { return s }
+        return SportBucket.order.first { s in follows.contains { $0.sport == s } } ?? "fb"
+    }
+    /// Alle Wettbewerbe der Sportart (Alle Spiele, Live) bzw. die eigenen (Favoriten)
+    private var leagues: [String] {
+        if mode == .favs { return SportBucket.leagues(follows) }
+        return feed.catalog.first { $0.id == currentSport }?.leagues.map(\.id) ?? []
+    }
+    private var key: String { FeedService.key(leagues) }
+    private var loaded: [Match] { feed.sportFeeds[key]?.matches ?? [] }
 
     private func onDay(_ m: Match, _ d: Int) -> Bool { Fmt.dayDiff(m.start) == d }
 
     var body: some View {
-        Group {
-            if let sel = selection {
-                List(selection: sel) { rows }
-            } else {
-                List { rows }
+        List { rows }
+            .listStyle(.insetGrouped)
+            .task { if feed.catalog.isEmpty { await feed.loadCatalog() } }
+            .refreshing(id: key, every: { FeedService.shared.sportInterval(key) }) {
+                guard !leagues.isEmpty else { return }
+                await FeedService.shared.loadSport(leagues: leagues)
+                await SportLogos.shared.load(leagues)
             }
-        }
-        .listStyle(.insetGrouped)
     }
 
     @ViewBuilder private var rows: some View {
-        if mode == .games {
+        if mode != .favs {
+            Section { SportSportBar(sports: feed.catalog, sport: Binding(get: { currentSport }, set: { sport = $0 })) }
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        }
+        if mode == .all {
             Section { SportDayBar(day: $day) }
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
         }
-        if follows.isEmpty {
-            Section { Text("Du folgst noch niemandem. Unter „Favoriten“ oder „Wettbewerbe“ einen Stern setzen.").foregroundColor(Theme.secondary) }
-        } else if feed.sportFeeds[key] == nil {
+        if mode == .favs && follows.isEmpty {
+            Section { Text("Noch keine Favoriten. Setz einen Stern an einem Spiel, Team oder Wettbewerb.").foregroundColor(Theme.secondary) }
+        } else if leagues.isEmpty || feed.sportFeeds[key] == nil {
             Section { ProgressView().frame(maxWidth: .infinity) }
         } else {
             switch mode {
-            case .games:
-                let list = all.filter { onDay($0, day) }
+            case .all:
+                let list = loaded.filter { onDay($0, day) }
                 if list.isEmpty { emptyDay } else { sections(list) }
             case .live:
-                let list = all.filter(\.isLive)
+                let list = loaded.filter(\.isLive)
                 if list.isEmpty {
-                    Section { Text("Gerade läuft in deinen Wettbewerben kein Spiel.").foregroundColor(Theme.secondary) }
+                    Section { Text("Gerade läuft kein Spiel.").foregroundColor(Theme.secondary) }
                 } else { sections(list) }
             case .favs:
-                let favs = all.filter { SportBucket.isFav($0, follows) }
+                // Wie Flashscore: nur Favoriten, Tag für Tag, darin nach Wettbewerb und Uhrzeit
+                let favs = SportBucket.filter(loaded, follows)
                 if favs.isEmpty {
-                    Section { Text("Keine Spiele deiner Favoriten zwischen gestern und nächster Woche.").foregroundColor(Theme.secondary) }
+                    Section { Text("Zwischen gestern und nächster Woche keine Spiele deiner Favoriten.").foregroundColor(Theme.secondary) }
                 }
                 let days = Array(Set(favs.map { Fmt.dayDiff($0.start) })).sorted()
                 ForEach(days, id: \.self) { d in
@@ -248,9 +239,9 @@ struct SportGamesList: View {
     /// Kein Spiel am gewählten Tag: auf den nächsten Tag mit Spielen hinweisen
     @ViewBuilder private var emptyDay: some View {
         Section {
-            Text(day == 0 ? "Heute keine Spiele in deinen Wettbewerben." : "An diesem Tag keine Spiele in deinen Wettbewerben.")
+            Text(day == 0 ? "Heute keine Spiele." : "An diesem Tag keine Spiele.")
                 .foregroundColor(Theme.secondary)
-            if let next = all.map({ Fmt.dayDiff($0.start) }).filter({ $0 > day }).min() {
+            if let next = loaded.map({ Fmt.dayDiff($0.start) }).filter({ $0 > day }).min() {
                 Button("Nächste Spiele: " + Fmt.dayLabel(Calendar.current.date(byAdding: .day, value: next, to: Date()) ?? Date())) {
                     withAnimation { day = next }
                 }
@@ -268,6 +259,31 @@ struct SportGamesList: View {
                     ForEach(g.matches) { m in SportGameRow(match: m, follows: follows) }
                 }
             }
+        }
+    }
+}
+
+/// Filter Sportart (wie in Flashscore oben)
+struct SportSportBar: View {
+    let sports: [SportCatalog]
+    @Binding var sport: String
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(sports) { s in
+                    let on = s.id == sport
+                    Button { withAnimation { sport = s.id } } label: {
+                        Text(s.emoji + " " + s.name)
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .foregroundColor(on ? .white : .primary)
+                            .background(Capsule().fill(on ? Theme.accent : Theme.card))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 4)
         }
     }
 }
@@ -416,27 +432,25 @@ struct SportGameLine: View {
 
 @available(iOS 16, *)
 struct SportFavoritesView: View {
-    let selection: Binding<SportRoute?>?
     @EnvironmentObject var store: AppStore
-    @State private var part = 0       // 0 Spiele · 1 Teams
+    @State private var part = 0       // 0 Spiele · 1 Teams & Wettbewerbe verwalten
 
     var body: some View {
         Group {
             if part == 0 {
-                SportGamesList(mode: .favs, selection: selection)
+                SportGamesList(mode: .favs)
             } else {
                 SportFollowView(config: SportFavs.binding(store))
-                    .navigationTitle("Favoriten")
             }
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Picker("", selection: $part) {
                     Text("Spiele").tag(0)
-                    Text("Teams").tag(1)
+                    Text("Verwalten").tag(1)
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 220)
+                .frame(maxWidth: 240)
             }
         }
     }
@@ -446,7 +460,6 @@ struct SportFavoritesView: View {
 
 @available(iOS 16, *)
 struct SportCompetitionsView: View {
-    let selection: Binding<SportRoute?>?
     @EnvironmentObject var store: AppStore
     @ObservedObject private var feed = FeedService.shared
     @State private var query = ""
@@ -454,9 +467,7 @@ struct SportCompetitionsView: View {
     private var follows: [SportFollow] { SportFavs.list(store) }
 
     var body: some View {
-        Group {
-            if let sel = selection { List(selection: sel) { rows } } else { List { rows } }
-        }
+        List { rows }
         .listStyle(.insetGrouped)
         .searchable(text: $query, prompt: "Wettbewerb suchen")
         .task { await feed.loadCatalog() }

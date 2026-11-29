@@ -1,6 +1,6 @@
 # Sport-App, Etappe 1: Gerüst und Spielliste – Design
 
-Stand: 29.11.2026 · Status: Entwurf zur Freigabe (Entwickler-Check eingearbeitet)
+Stand: 29.11.2026 · Status: freigegeben (29.11.), danach geändert nach erstem Test (siehe 11.)
 Gesamtkonzept: Doc „Hubert Sport – Konzept: eigene Sport-App wie Flashscore“ (claude.ai/artifact/NcsaggHspE6JeDBpA1295w)
 
 ## 1. Absicht und Warum
@@ -68,3 +68,9 @@ Der Sport-Bucket wird eine eigene, interaktive Sport-App wie Flashscore. Carl fi
 - Heute/Morgen/Gestern zeigen Carls Wettbewerbe mit Wappen, gruppiert wie in Flashscore; Stern an einem Spiel landet in Favoriten.
 - Selber Wölfe stehen in Favoriten → ihr Spiel erscheint unter Favoriten · Spiele.
 - Die bisherigen Favoriten sind nach dem Update vollständig da.
+
+## 11. Änderung nach dem ersten Test (Carl, 29.11.)
+- **Keine Seitenleiste:** auch auf dem iPad alles untereinander, ein Tipp öffnet die Seite darüber (kein `NavigationSplitView`).
+- **Reiter „Alle Spiele“ statt „Spiele“:** wie Flashscore oben ein Filter nach Sportart; gezeigt werden **alle** Wettbewerbe dieser Sportart (nicht nur gefolgte), ein Tag nach dem anderen über die Tagesleiste, gruppiert nach Wettbewerb. Favoriten-Wettbewerbe stehen oben.
+- **Live:** laufende Spiele aller Wettbewerbe der gewählten Sportart.
+- **Favoriten:** nur Favoriten – Teams, **Wettbewerbe** und gemerkte Spiele –, alle Tage untereinander nach Datum und Uhrzeit, je Tag nach Wettbewerb gruppiert. Damit zählen gefolgte Wettbewerbe hier mit (ersetzt die frühere Entscheidung in 8.). Umschalter „Spiele · Verwalten“.
