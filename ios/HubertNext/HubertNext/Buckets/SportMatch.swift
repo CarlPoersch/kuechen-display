@@ -123,7 +123,13 @@ struct MatchDetailView: View {
     }
 
     private func load() async {
-        if !follows.isEmpty { await feed.loadSport(leagues: SportBucket.leagues(follows)) }
+        // Stand aktuell halten: nur der Tag dieses Spiels in seinem Wettbewerb (Tennis/F1: dessen Feed)
+        if let l = live.L ?? live.lg.flatMap({ $0.hasPrefix("hw/") ? $0 : nil }) {
+            if FeedService.dayLeagues([l]).isEmpty { await feed.loadSport(leagues: [l]) }
+            else { await feed.loadDayFeed(leagues: [l], date: live.start) }
+        } else if !follows.isEmpty {
+            await feed.loadSport(leagues: SportBucket.leagues(follows))
+        }
         if let l = live.L ?? live.lg { await SportLogos.shared.load([l]) }
         // H2H für Mannschaftssport (einmal je Spiel; ändert sich während des Spiels nicht)
         if h2h == nil, !live.isRace, live.sport != "tn", let l = live.L ?? live.lg.flatMap({ $0.hasPrefix("hw/") ? $0 : nil }),

@@ -426,9 +426,16 @@ struct SportGamesList: View {
     private var current: String { sport ?? "all" }
     private var leagues: [String] { mode == .favs ? SportBucket.leagues(follows) : SportPick.leagues(current, feed.catalog) }
     private var key: String { FeedService.key(leagues) }
-    /// Live: nur heute (und gestern, für Spiele über Mitternacht) aus „spiel/days“; Favoriten: „sport/feed“ der eigenen Wettbewerbe
+    /// Favoriten: Tag für Tag (heute und gestern zuerst, dann die nächsten 7 Tage)
+    private static let favDays = [0, -1, 1, 2, 3, 4, 5, 6, 7]
+    /// Live: nur heute (und gestern, für Spiele über Mitternacht) aus „spiel/days“; Favoriten: dasselbe für gestern bis +7.
+    /// Erst wenn heute und gestern da sind, gilt die Liste als geladen (sonst springt sie beim Nachladen von gestern).
     private var loaded: [Match]? {
-        if mode == .favs { return feed.sportFeeds[key]?.matches }
+        if mode == .favs {
+            guard let today = SportPick.games(leagues, day: 0, feed: feed),
+                  let yesterday = SportPick.games(leagues, day: -1, feed: feed) else { return nil }
+            return yesterday + today + Self.favDays.dropFirst(2).flatMap { SportPick.games(leagues, day: $0, feed: feed) ?? [] }
+        }
         guard let today = SportPick.games(leagues, day: 0, feed: feed) else { return nil }
         return today + (SportPick.games(leagues, day: -1, feed: feed) ?? [])
     }
@@ -446,7 +453,9 @@ struct SportGamesList: View {
                     // Favoriten: beim Öffnen zu „Heute“ springen (gestern steht darüber)
                     guard ready, !scrolled, mode == .favs else { return }
                     scrolled = true
-                    proxy.scrollTo("tag0", anchor: .top)
+                    // Zu heute springen – oder zum nächsten Tag mit Spielen, wenn heute keins ist
+                    let target = Array(Set(shown.map { Fmt.dayDiff($0.start) })).sorted().first { $0 >= 0 }
+                    if let t = target { DispatchQueue.main.async { proxy.scrollTo("tag\(t)", anchor: .top) } }
                 }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -457,15 +466,16 @@ struct SportGamesList: View {
             }
         }
         .task { if feed.catalog.isEmpty { await feed.loadCatalog() } }
-        .refreshing(id: key, every: { mode == .live ? min(30, SportPick.interval(leagues, day: 0)) : FeedService.shared.sportInterval(key) }) {
+        .refreshing(id: key, every: { mode == .live ? min(30, SportPick.interval(leagues, day: 0)) : SportPick.interval(leagues, day: 0) }) {
             guard !leagues.isEmpty else { return }
             if mode == .live {
                 await SportPick.load(leagues, day: 0)
                 // Gestern nur einmal (für Spiele, die über Mitternacht laufen)
                 await FeedService.shared.loadDayFeed(leagues: leagues, date: SportPick.date(-1))
             } else {
-                await FeedService.shared.loadSport(leagues: leagues)
-                await SportLogos.shared.load(leagues)
+                // Heute samt Tennis/F1 und Wappen zuerst, dann Tag für Tag (zukünftige Tage lädt der Feed höchstens alle 10 min neu)
+                await SportPick.load(leagues, day: 0)
+                for d in Self.favDays.dropFirst() { await FeedService.shared.loadDayFeed(leagues: leagues, date: SportPick.date(d)) }
             }
         }
     }

@@ -308,10 +308,18 @@ final class FeedService: ObservableObject {
         } catch { print("Sport:", error) }
     }
 
-    /// Aktueller Stand eines Spiels aus irgendeiner geladenen Auswahl
+    /// Aktueller Stand eines Spiels: aus der zuletzt geladenen Auswahl, die es enthält
+    /// (auch Tages-Feeds von „Alle Spiele“ und „Live“ – vorher blieb dort der Stand stehen)
     func current(_ id: String) -> Match? {
-        for f in sportFeeds.values { if let m = f.matches.first(where: { $0.id == id }) { return m } }
-        return nil
+        var best: Match?
+        var bestAt = Date.distantPast
+        for (k, f) in sportFeeds {
+            if let m = f.matches.first(where: { $0.id == id }), (sportFeedAt[k] ?? .distantPast) >= bestAt { best = m; bestAt = sportFeedAt[k] ?? .distantPast }
+        }
+        for (k, list) in dayFeeds {
+            if let m = list.first(where: { $0.id == id }), (dayFeedAt[k] ?? .distantPast) >= bestAt { best = m; bestAt = dayFeedAt[k] ?? .distantPast }
+        }
+        return best
     }
 
     /// Katalog der Sportarten und Ligen (vom Server, damit neue Ligen ohne App-Update dazukommen).
