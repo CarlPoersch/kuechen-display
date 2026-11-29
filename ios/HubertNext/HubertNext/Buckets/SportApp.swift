@@ -163,6 +163,7 @@ struct SportGamesList: View {
     @ObservedObject private var feed = FeedService.shared
     @State private var sport = "all"                 // Filter Sportart, "all" = alle
     @State private var back = 0                      // zusätzlich geladene Tage vor gestern (0…6)
+    @State private var dayFilter: Int?               // nil = alle Tage untereinander, sonst nur dieser Tag (0 = heute)
     @State private var collapsed: Set<String> = []
     @State private var scrolled = false
 
@@ -178,7 +179,9 @@ struct SportGamesList: View {
     private var loaded: [Match] { feed.sportFeeds[key]?.matches ?? [] }
     /// Ältere Tage gibt es nur für Mannschaftssport (ESPN, HockeyWeb)
     private var olderLeagues: [String] { leagues.filter { !$0.hasPrefix("tennis/") && $0 != "f1" } }
-    private var canGoBack: Bool { mode != .live && !olderLeagues.isEmpty && back < 6 }
+    private var canGoBack: Bool { mode != .live && dayFilter == nil && !olderLeagues.isEmpty && back < 6 }
+    /// Frühester wählbarer Tag im Filter
+    private var earliest: Int { mode == .live || olderLeagues.isEmpty ? -1 : -7 }
 
     private func dayDate(_ d: Int) -> Date { Calendar.current.date(byAdding: .day, value: d, to: Date()) ?? Date() }
     private func onDay(_ m: Match, _ d: Int) -> Bool { Fmt.dayDiff(m.start) == d }
@@ -189,6 +192,7 @@ struct SportGamesList: View {
         if back > 0 {
             for d in (-1 - back)...(-2) { list += feed.dayFeeds[feed.dayKey(olderLeagues, dayDate(d))] ?? [] }
         }
+        if let d = dayFilter { list = list.filter { onDay($0, d) } }
         switch mode {
         case .all: return list
         case .live: return list.filter(\.isLive)
@@ -217,12 +221,18 @@ struct SportGamesList: View {
             guard back > 0 else { return }
             for d in (-1 - back)...(-2) { await FeedService.shared.loadDay(leagues: olderLeagues, date: dayDate(d)) }
         }
-        .onChange(of: sport) { _ in back = 0; scrolled = false }
+        .onChange(of: sport) { _ in back = 0; scrolled = false; if let d = dayFilter, d < earliest { dayFilter = nil } }
+        // Ein Tag vor gestern im Filter: die Tage bis dorthin nachladen
+        .onChange(of: dayFilter) { d in if let d = d, d < -1 { back = max(back, -1 - d) } }
     }
 
     @ViewBuilder private var rows: some View {
         if mode != .favs {
             Section { SportSportBar(sports: feed.catalog, sport: $sport) }
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        }
+        if mode != .live {
+            Section { SportDayBar(day: $dayFilter, from: earliest) }
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
         }
         if mode == .favs && follows.isEmpty {
@@ -241,6 +251,7 @@ struct SportGamesList: View {
             if list.isEmpty {
                 Section {
                     Text(mode == .live ? "Gerade läuft kein Spiel."
+                         : dayFilter != nil ? "An diesem Tag keine Spiele."
                          : mode == .favs ? "Zwischen gestern und nächster Woche keine Spiele deiner Favoriten."
                          : "Keine Spiele zwischen gestern und nächster Woche.")
                         .foregroundColor(Theme.secondary)
@@ -304,32 +315,34 @@ struct SportSportBar: View {
     }
 }
 
-/// Tagesleiste: … Gestern · Heute · Morgen · … (+7 Tage)
+/// Filter Tag: „Alle Tage“ (untereinander) oder ein einzelner Tag von `from` bis +7
 struct SportDayBar: View {
-    @Binding var day: Int
+    @Binding var day: Int?
     var from = -1
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(from...7, id: \.self) { d in
-                        let on = d == day
-                        Button { withAnimation { day = d } } label: {
-                            Text(label(d))
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 14).padding(.vertical, 7)
-                                .foregroundColor(on ? .white : .primary)
-                                .background(Capsule().fill(on ? Theme.accent : Theme.card))
-                        }
-                        .buttonStyle(.plain)
-                        .id(d)
-                    }
+                    chip(nil, "Alle Tage").id(99)
+                    ForEach(from...7, id: \.self) { d in chip(d, label(d)).id(d) }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 4)
             }
-            .onAppear { proxy.scrollTo(day, anchor: .center) }
+            .onAppear { proxy.scrollTo(day ?? 99, anchor: .center) }
         }
+    }
+
+    private func chip(_ d: Int?, _ title: String) -> some View {
+        let on = d == day
+        return Button { withAnimation { day = d } } label: {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .foregroundColor(on ? .white : .primary)
+                .background(Capsule().fill(on ? Theme.accent : Theme.card))
+        }
+        .buttonStyle(.plain)
     }
 
     private func label(_ d: Int) -> String {
