@@ -159,8 +159,10 @@ enum SportGrouping {
 /// Gewählte Sportart: Standard ist die Sportart des ersten Favoriten, sonst Fußball (Carl, 29.11.)
 enum SportPick {
     static func standard(_ follows: [SportFollow]) -> String { follows.first?.sport ?? "fb" }
+    /// "all" = alle Sportarten (nur unter Live)
     static func leagues(_ sport: String, _ catalog: [SportCatalog]) -> [String] {
-        catalog.first { $0.id == sport }?.leagues.map(\.id) ?? []
+        if sport == "all" { return catalog.flatMap { $0.leagues.map(\.id) } }
+        return catalog.first { $0.id == sport }?.leagues.map(\.id) ?? []
     }
 }
 
@@ -168,15 +170,18 @@ enum SportPick {
 struct SportPickerTitle: View {
     let catalog: [SportCatalog]
     @Binding var sport: String
+    /// Eintrag „Alle Sportarten“ anbieten (Live)
+    var allowAll = false
 
     var body: some View {
         Menu {
             Picker("Sportart", selection: $sport) {
+                if allowAll { Text("Alle Sportarten").tag("all") }
                 ForEach(catalog) { s in Text(s.emoji + " " + s.name).tag(s.id) }
             }
         } label: {
             HStack(spacing: 6) {
-                Text((SportBucket.emoji[sport] ?? "") + " " + (SportBucket.sportName[sport] ?? sport))
+                Text(sport == "all" ? "Alle Sportarten" : (SportBucket.emoji[sport] ?? "") + " " + (SportBucket.sportName[sport] ?? sport))
                     .font(.headline).foregroundColor(.primary)
                 Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundColor(Theme.secondary)
             }
@@ -374,7 +379,8 @@ struct SportGamesList: View {
     @State private var scrolled = false
 
     private var follows: [SportFollow] { SportFavs.list(store) }
-    private var current: String { sport ?? SportPick.standard(follows) }
+    /// Live zeigt standardmäßig alle Sportarten (Carl, 29.11.)
+    private var current: String { sport ?? "all" }
     private var leagues: [String] { mode == .favs ? SportBucket.leagues(follows) : SportPick.leagues(current, feed.catalog) }
     private var key: String { FeedService.key(leagues) }
     private var shown: [Match] {
@@ -397,7 +403,7 @@ struct SportGamesList: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 if mode == .live {
-                    SportPickerTitle(catalog: feed.catalog, sport: Binding(get: { current }, set: { sport = $0 }))
+                    SportPickerTitle(catalog: feed.catalog, sport: Binding(get: { current }, set: { sport = $0 }), allowAll: true)
                 }
             }
         }
