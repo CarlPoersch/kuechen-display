@@ -12,11 +12,14 @@ struct MatchDetailView: View {
     var follows: [SportFollow] = []
     @EnvironmentObject var store: AppStore
     @State private var detail: MatchDetail?
+    @State private var h2h: H2H?
+    @State private var h2hMode = 0          // 0 Gesamt · 1 Heim · 2 Auswärts
+    @State private var tableMode = 0        // 0 Gesamt · 1 Form
     @State private var tab: Tab?
     @ObservedObject private var feed = FeedService.shared
     @Environment(\.horizontalSizeClass) private var hSize
 
-    enum Tab: Hashable { case ticker, lineup, stats, table }
+    enum Tab: Hashable { case ticker, lineup, stats, h2h, table }
 
     /// Aktueller Stand aus der Liste (Tennis hat keine eigenen Details)
     private var live: Match { feed.current(match.id) ?? match }
@@ -39,23 +42,30 @@ struct MatchDetailView: View {
 
     // MARK: Reiter
 
+    private var hasH2H: Bool { h2h.map { !$0.isEmpty } ?? false }
+
     private var tabs: [Tab] {
-        guard let d = detail else { return table != nil ? [.table] : [] }
         var out: [Tab] = []
-        if d.state != "pre" || !d.events.isEmpty { out.append(.ticker) }
-        if d.lineups.h != nil || d.lineups.a != nil { out.append(.lineup) }
-        if !d.stats.isEmpty { out.append(.stats) }
+        if let d = detail {
+            if d.state != "pre" || !d.events.isEmpty { out.append(.ticker) }
+            if d.lineups.h != nil || d.lineups.a != nil { out.append(.lineup) }
+            if !d.stats.isEmpty { out.append(.stats) }
+        }
+        if hasH2H { out.append(.h2h) }
         if table != nil { out.append(.table) }
         return out
     }
     /// Start-Reiter: vor Anpfiff Aufstellung (sonst Tabelle), danach Ticker
     private var current: Tab? {
         if let t = tab, tabs.contains(t) { return t }
-        let pref: [Tab] = live.state == "pre" ? [.lineup, .table, .ticker, .stats] : [.ticker, .lineup, .stats, .table]
+        let pref: [Tab] = live.state == "pre" ? [.lineup, .h2h, .table, .ticker, .stats] : [.ticker, .lineup, .stats, .h2h, .table]
         return pref.first { tabs.contains($0) }
     }
     private func title(_ t: Tab) -> String {
-        switch t { case .ticker: return "Ticker"; case .lineup: return "Aufstellung"; case .stats: return "Statistik"; case .table: return "Tabelle" }
+        switch t {
+        case .ticker: return "Spielinfo"; case .lineup: return "Aufstellung"; case .stats: return "Statistik"
+        case .h2h: return "H2H"; case .table: return "Tabelle"
+        }
     }
 
     var body: some View {
@@ -64,14 +74,15 @@ struct MatchDetailView: View {
             if live.isRace {
                 raceSections
             } else if live.sport != "fb" && live.sport != "tn" {
-                // Basketball, Eishockey, Football, Baseball: Stand oben, dazu Ort
+                // Basketball, Eishockey, Football, Baseball: Stand oben, H2H, dazu Ort
+                if let h = h2h, !h.isEmpty { h2hSections(h) }
                 if let v = live.venue { Section(header: Text("Ort")) { Label(v, systemImage: "mappin.and.ellipse") } }
                 Section { Text(live.comp + (live.round.map { " · " + $0 } ?? "")).foregroundColor(Theme.secondary) }
             } else if live.sport == "tn" {
                 Section(header: Text("Sätze")) { MatchRow(match: live, follows: follows).padding(.vertical, 6) }
                 if let v = live.venue { Section(header: Text("Ort")) { Text(v) } }
                 if let n = live.note { Section { Text(n).foregroundColor(Theme.secondary) } }
-            } else if detail == nil && table == nil {
+            } else if detail == nil && table == nil && !hasH2H {
                 ProgressView().frame(maxWidth: .infinity)
             } else {
                 if tabs.count > 1 {
@@ -84,6 +95,7 @@ struct MatchDetailView: View {
                 case .ticker?: if let d = detail { ticker(d) }
                 case .lineup?: if let d = detail { lineups(d) }
                 case .stats?: if let d = detail { stats(d) }
+                case .h2h?: if let h = h2h { h2hSections(h) }
                 case .table?: tableTab
                 case nil:
                     Section { Text(live.state == "pre" ? "Noch keine Infos zum Spiel" : "Keine Details verfügbar").foregroundColor(Theme.secondary) }
@@ -105,6 +117,13 @@ struct MatchDetailView: View {
     private func load() async {
         if !follows.isEmpty { await feed.loadSport(leagues: SportBucket.leagues(follows)) }
         if let l = live.L ?? live.lg { await SportLogos.shared.load([l]) }
+        // H2H für Mannschaftssport (einmal je Spiel; ändert sich während des Spiels nicht)
+        if h2h == nil, !live.isRace, live.sport != "tn", let l = live.L,
+           let a = live.a.id ?? live.a.full, let b = live.b.id ?? live.b.full {
+            h2h = try? await feed.h2h(l: l, a: a, b: b)
+        }
+        // HockeyWeb-Tabelle: der Server liest den Aufbau der Seite erst aus (Etappe 2), der Reiter bleibt bis dahin aus
+        if let l = live.L, l.hasPrefix("hw/") { await feed.loadTable(l) }
         guard live.sport == "fb" else { return }
         if let lg = live.lg, let id = live.eid, let d = try? await feed.match(lg: lg, id: id) { detail = d }
         if let k = tableKey { await feed.loadTable(k) }
@@ -354,9 +373,46 @@ struct MatchDetailView: View {
 
     @ViewBuilder private var tableTab: some View {
         if let t = table, let g = t.group(with: homeID ?? awayID) ?? t.group(with: awayID) {
+            if !t.form.isEmpty {
+                Picker("", selection: $tableMode) { Text("Gesamt").tag(0); Text("Form").tag(1) }
+                    .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            }
             TableSection(table: t, group: g, title: g.n ?? live.comp,
                          highlight: Set([homeID, awayID].compactMap { $0 }),
-                         favs: SportBucket.favTeams(follows), wide: wide)
+                         favs: SportBucket.favTeams(follows), wide: wide, formView: tableMode == 1)
+        }
+    }
+
+    // MARK: H2H (wie Flashscore: Gesamt · Heim · Auswärts)
+
+    @ViewBuilder private func h2hSections(_ h: H2H) -> some View {
+        let aID = live.a.id ?? live.a.full, bID = live.b.id ?? live.b.full
+        Picker("", selection: $h2hMode) {
+            Text("Gesamt").tag(0)
+            Text(live.a.n + " – Heim").tag(1)
+            Text(live.b.n + " – Auswärts").tag(2)
+        }
+        .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+        switch h2hMode {
+        case 1:
+            h2hList("Letzte Heimspiele: " + live.a.n, h.lastA.filter { $0.h.id == aID }, team: aID)
+            h2hList("Direkte Duelle: " + live.a.n + " zu Hause", h.duels.filter { $0.h.id == aID }, team: aID)
+        case 2:
+            h2hList("Letzte Auswärtsspiele: " + live.b.n, h.lastB.filter { $0.a.id == bID }, team: bID)
+            h2hList("Direkte Duelle: " + live.b.n + " auswärts", h.duels.filter { $0.a.id == bID }, team: bID)
+        default:
+            h2hList("Letzte Spiele: " + live.a.n, h.lastA, team: aID)
+            h2hList("Letzte Spiele: " + live.b.n, h.lastB, team: bID)
+            h2hList("Direkte Duelle", h.duels, team: aID)
+        }
+    }
+
+    @ViewBuilder private func h2hList(_ title: String, _ games: [H2H.Game], team: String?) -> some View {
+        Section(header: Text(title)) {
+            if games.isEmpty {
+                Text("Keine Spiele in diesem Wettbewerb").foregroundColor(Theme.secondary)
+            }
+            ForEach(games.prefix(5), id: \.key) { g in H2HRow(game: g, team: team, league: live.L ?? live.lg) }
         }
     }
 
@@ -451,6 +507,47 @@ struct StatBar: View {
                 }
             }
             .frame(height: 6)
+        }
+    }
+}
+
+/// Ein Spiel im H2H: Datum, beide Teams mit Wappen und Stand, S/U/N-Kästchen aus Sicht des Teams
+struct H2HRow: View {
+    let game: H2H.Game
+    let team: String?
+    let league: String?
+
+    private static let date: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "de_DE"); f.dateFormat = "dd.MM.yy"; return f
+    }()
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(Self.date.string(from: game.start))
+                .font(.caption.monospacedDigit()).foregroundColor(Theme.secondary).frame(width: 58, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                line(game.h)
+                line(game.a)
+            }
+            Spacer(minLength: 4)
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(game.h.score ?? "-")
+                Text(game.a.score ?? "-")
+            }
+            .font(.subheadline.monospacedDigit().weight(.semibold))
+            let r = game.result(for: team)
+            Text(r)
+                .font(.system(size: 12, weight: .bold)).foregroundColor(.white)
+                .frame(width: 22, height: 22)
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(FormDots.color(r)))
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func line(_ s: H2H.Side) -> some View {
+        HStack(spacing: 6) {
+            TeamLogo(league: league, side: Match.Side(n: s.n, id: s.id, full: nil, c: nil, score: nil, win: nil, sets: nil, tb: nil, r: nil), size: 18)
+            Text(s.n).font(.subheadline).fontWeight(s.win == true ? .semibold : .regular).lineLimit(1)
         }
     }
 }

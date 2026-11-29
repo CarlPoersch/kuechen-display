@@ -180,6 +180,15 @@ struct SportGamesList: View {
     private var key: String { FeedService.key(leagues) }
     private var loaded: [Match] { feed.sportFeeds[key]?.matches ?? [] }
 
+    /// Bis 7 Tage zurück geht es bei Mannschaftssport (ESPN, HockeyWeb); Tennis und Formel 1 ab gestern
+    private var earliest: Int { ["fb", "bb", "ih", "af", "bs"].contains(currentSport) ? -7 : -1 }
+    private func dayDate(_ d: Int) -> Date { Calendar.current.date(byAdding: .day, value: d, to: Date()) ?? Date() }
+    /// Spiele des gewählten Tags: ab gestern aus dem laufenden Feed, davor aus „spiel/day“
+    private var dayMatches: [Match]? {
+        if day >= -1 { return feed.sportFeeds[key] == nil ? nil : loaded.filter { onDay($0, day) } }
+        return feed.dayFeeds[feed.dayKey(leagues, dayDate(day))]
+    }
+
     private func onDay(_ m: Match, _ d: Int) -> Bool { Fmt.dayDiff(m.start) == d }
 
     var body: some View {
@@ -191,6 +200,11 @@ struct SportGamesList: View {
                 await FeedService.shared.loadSport(leagues: leagues)
                 await SportLogos.shared.load(leagues)
             }
+            .task(id: key + "@\(day)") {
+                guard mode == .all, day < -1, !leagues.isEmpty else { return }
+                await FeedService.shared.loadDay(leagues: leagues, date: dayDate(day))
+            }
+            .onChange(of: currentSport) { _ in if day < earliest { day = earliest } }
     }
 
     @ViewBuilder private var rows: some View {
@@ -199,7 +213,7 @@ struct SportGamesList: View {
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
         }
         if mode == .all {
-            Section { SportDayBar(day: $day) }
+            Section { SportDayBar(day: $day, from: earliest) }
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
         }
         if mode == .favs && follows.isEmpty {
@@ -209,8 +223,11 @@ struct SportGamesList: View {
         } else {
             switch mode {
             case .all:
-                let list = loaded.filter { onDay($0, day) }
-                if list.isEmpty { emptyDay } else { sections(list) }
+                if let list = dayMatches {
+                    if list.isEmpty { emptyDay } else { sections(list) }
+                } else {
+                    Section { ProgressView().frame(maxWidth: .infinity) }
+                }
             case .live:
                 let list = loaded.filter(\.isLive)
                 if list.isEmpty {
@@ -241,7 +258,7 @@ struct SportGamesList: View {
         Section {
             Text(day == 0 ? "Heute keine Spiele." : "An diesem Tag keine Spiele.")
                 .foregroundColor(Theme.secondary)
-            if let next = loaded.map({ Fmt.dayDiff($0.start) }).filter({ $0 > day }).min() {
+            if day >= -1, let next = loaded.map({ Fmt.dayDiff($0.start) }).filter({ $0 > day }).min() {
                 Button("Nächste Spiele: " + Fmt.dayLabel(Calendar.current.date(byAdding: .day, value: next, to: Date()) ?? Date())) {
                     withAnimation { day = next }
                 }
@@ -288,15 +305,16 @@ struct SportSportBar: View {
     }
 }
 
-/// Tagesleiste: Gestern · Heute · Morgen · … (+7 Tage)
+/// Tagesleiste: … Gestern · Heute · Morgen · … (+7 Tage)
 struct SportDayBar: View {
     @Binding var day: Int
+    var from = -1
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(-1...7, id: \.self) { d in
+                    ForEach(from...7, id: \.self) { d in
                         let on = d == day
                         Button { withAnimation { day = d } } label: {
                             Text(label(d))

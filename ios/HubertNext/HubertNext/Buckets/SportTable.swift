@@ -44,12 +44,14 @@ struct TableSection: View {
     /// Lieblingsteams – fett mit Stern
     var favs: Set<String> = []
     var wide = false
+    /// Ansicht „Form“: statt der Zahlen die letzten fünf Spiele
+    var formView = false
 
     private var zones: [LeagueTable.Zone] {
         let used = Set(group.rows.compactMap(\.z))
         return table.zones.enumerated().filter { used.contains($0.offset) }.map { $0.element }
     }
-    private var showForm: Bool { wide && !table.form.isEmpty }
+    private var showForm: Bool { (wide || formView) && !table.form.isEmpty }
 
     var body: some View {
         Section(header: title.map { Text($0) }, footer: legend) {
@@ -66,11 +68,12 @@ struct TableSection: View {
             Text("#").frame(width: 22, alignment: .trailing)
             Text("Team")
             Spacer(minLength: 4)
-            if wide {
+            if wide && !formView {
                 col("S"); col("U"); col("N")
                 col("Tore", width: 50)
             }
-            col("Sp."); col("TD", width: 34); col("Pkt.", width: 34)
+            if !formView { col("Sp."); col("TD", width: 34) }
+            col("Pkt.", width: 34)
             if showForm { Text("Form").frame(width: 5 * 16 + 4 * 3, alignment: .leading) }
         }
         .font(.caption.weight(.semibold))
@@ -90,12 +93,14 @@ struct TableSection: View {
                 if fav { Image(systemName: "star.fill").font(.system(size: 9)).foregroundColor(.yellow) }
             }
             Spacer(minLength: 4)
-            if wide {
+            if wide && !formView {
                 num("\(r.s)"); num("\(r.u)"); num("\(r.nl)")
                 Text("\(r.tf):\(r.tg)").font(.subheadline.monospacedDigit()).frame(width: 50, alignment: .trailing)
             }
-            num("\(r.sp)")
-            num(r.td > 0 ? "+\(r.td)" : "\(r.td)", width: 34)
+            if !formView {
+                num("\(r.sp)")
+                num(r.td > 0 ? "+\(r.td)" : "\(r.td)", width: 34)
+            }
             Text("\(r.pk)").font(.subheadline.monospacedDigit().weight(.semibold)).frame(width: 34, alignment: .trailing)
             if showForm {
                 FormDots(form: table.form[r.id] ?? []).frame(width: 5 * 16 + 4 * 3, alignment: .leading)

@@ -207,6 +207,31 @@ struct MatchDetail: Decodable {
     let ref: String?
 }
 
+/// Letzte Spiele beider Teams und direkte Duelle (Funktion „spiel“, nur gespielte Spiele im selben Wettbewerb)
+struct H2H: Decodable {
+    struct Side: Decodable, Hashable { let id: String?; let n: String; let score: String?; let win: Bool? }
+    struct Game: Decodable, Hashable {
+        let id: String?
+        let date: String
+        let h: Side      // Heimteam
+        let a: Side      // Gastteam
+        var key: String { id ?? date }
+        var start: Date { Fmt.date(date) ?? .distantPast }
+        /// Ergebnis aus Sicht eines Teams: S, U oder N
+        func result(for team: String?) -> String {
+            let me = h.id == team ? h : a, them = h.id == team ? a : h
+            if me.win == true { return "S" }
+            if them.win == true { return "N" }
+            let x = Int(me.score ?? "") ?? 0, y = Int(them.score ?? "") ?? 0
+            return x > y ? "S" : x < y ? "N" : "U"
+        }
+    }
+    let lastA: [Game]
+    let lastB: [Game]
+    let duels: [Game]
+    var isEmpty: Bool { lastA.isEmpty && lastB.isEmpty && duels.isEmpty }
+}
+
 /// Tabelle eines Wettbewerbs (Funktion „spiel“): eine oder mehrere Gruppen, Zonen, Form je Team-ID
 struct LeagueTable: Decodable {
     struct Row: Decodable, Identifiable, Hashable {
@@ -335,6 +360,33 @@ final class FeedService: ObservableObject {
 
     func match(lg: String, id: String) async throws -> MatchDetail {
         try await spielGet("match", [URLQueryItem(name: "lg", value: lg), URLQueryItem(name: "id", value: id)])
+    }
+
+    func h2h(l: String, a: String, b: String) async throws -> H2H {
+        try await spielGet("h2h", [URLQueryItem(name: "l", value: l), URLQueryItem(name: "a", value: a), URLQueryItem(name: "b", value: b)])
+    }
+
+    // MARK: Ältere Tage (Funktion „spiel/day“, bis 7 Tage zurück)
+
+    /// Spiele je Auswahl und Tag (Schlüssel = Liga-Schlüssel + ":" + JJJJMMTT)
+    @Published private(set) var dayFeeds: [String: [Match]] = [:]
+
+    static func ymd(_ d: Date) -> String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(identifier: "Europe/Berlin")
+        f.dateFormat = "yyyyMMdd"; return f.string(from: d)
+    }
+    func dayKey(_ leagues: [String], _ d: Date) -> String { Self.key(leagues) + ":" + Self.ymd(d) }
+
+    func loadDay(leagues: [String], date: Date) async {
+        let k = dayKey(leagues, date)
+        guard dayFeeds[k] == nil else { return }       // vergangene Tage ändern sich nicht mehr
+        var all: [Match] = []
+        for l in leagues {
+            let q = [URLQueryItem(name: "l", value: l), URLQueryItem(name: "d", value: Self.ymd(date)),
+                     URLQueryItem(name: "n", value: SportBucket.leagueName(l))]
+            if let f: SportFeed = try? await spielGet("day", q) { all += f.matches }
+        }
+        dayFeeds[k] = all
     }
 
     // MARK: Tabellen
