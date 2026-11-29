@@ -10,6 +10,7 @@ import SwiftUI
 struct MatchDetailView: View {
     let match: Match
     var follows: [SportFollow] = []
+    @EnvironmentObject var store: AppStore
     @State private var detail: MatchDetail?
     @State private var tab: Tab?
     @ObservedObject private var feed = FeedService.shared
@@ -103,6 +104,7 @@ struct MatchDetailView: View {
 
     private func load() async {
         if !follows.isEmpty { await feed.loadSport(leagues: SportBucket.leagues(follows)) }
+        if let l = live.L ?? live.lg { await SportLogos.shared.load([l]) }
         guard live.sport == "fb" else { return }
         if let lg = live.lg, let id = live.eid, let d = try? await feed.match(lg: lg, id: id) { detail = d }
         if let k = tableKey { await feed.loadTable(k) }
@@ -138,9 +140,21 @@ struct MatchDetailView: View {
         .padding(.vertical, 8)
     }
 
-    /// Teamname, darunter Tabellenplatz und Form (nur wenn der Wettbewerb eine Tabelle hat)
+    /// Wappen mit Stern, Teamname, darunter Tabellenplatz und Form (nur wenn der Wettbewerb eine Tabelle hat)
     private func team(_ s: Match.Side, id: String?) -> some View {
-        VStack(spacing: 6) {
+        let fav = SportFavs.isTeam(SportFavs.list(store), s)
+        return VStack(spacing: 6) {
+            HStack(alignment: .top, spacing: 4) {
+                TeamLogo(league: live.L ?? live.lg, side: s, size: 52)
+                Button { withAnimation { SportFavs.toggleTeam(store, s, in: live) } } label: {
+                    Image(systemName: fav ? "star.fill" : "star")
+                        .foregroundColor(fav ? .yellow : Color(UIColor.tertiaryLabel))
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(fav ? "Nicht mehr folgen" : "Folgen")
+            }
+            .padding(.leading, 34)     // Wappen bleibt mittig, der Stern sitzt rechts daneben
             Text(s.n + s.flag).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
                 .lineLimit(2).minimumScaleFactor(0.8)
             if let t = table, let r = t.row(id) {

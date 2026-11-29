@@ -228,10 +228,7 @@ struct ToolIcon: View {
             AppIcon(kind: kind, title: instance.config["title"]?.string.flatMap { $0.isEmpty ? nil : $0 })
         }
             .buttonStyle(.plain)
-            .background(
-                NavigationLink(isActive: $open) { BucketDetailHost(instance: instance, kind: kind) } label: { EmptyView() }
-                    .frame(width: 0, height: 0).allowsHitTesting(false).hidden()
-            )
+            .modifier(BucketOpener(open: $open, instance: instance, kind: kind))
     }
 }
 
@@ -352,12 +349,7 @@ struct BucketCard: View {
             .disabled(homeEditing)   // beim Bearbeiten nichts öffnen
             // Unsichtbarer Link, nur per Knopf ausgelöst. Warum: Ein sichtbarer Link um die Karte
             // fängt auf iOS 15 auch Tipper auf Menüs darin ab (ÖPNV-Auswahl öffnete die Details).
-            .background(
-                NavigationLink(isActive: $open) { BucketDetailHost(instance: instance, kind: kind) } label: { EmptyView() }
-                    .frame(width: 0, height: 0)      // ohne Fläche: kein Tipper kann ihn treffen
-                    .allowsHitTesting(false)
-                    .hidden()
-            )
+            .modifier(BucketOpener(open: $open, instance: instance, kind: kind))
             .environment(\.bucketId, instance.id)
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -469,6 +461,38 @@ struct BucketCard: View {
         } else {
             inner
         }
+    }
+}
+
+/// Öffnet einen Bucket: eigenständige Apps (z. B. Sport, ab iOS 16) im Vollbild, alle anderen
+/// über einen unsichtbaren Link (ohne Fläche: kein Tipper kann ihn treffen) wie bisher.
+struct BucketOpener: ViewModifier {
+    @EnvironmentObject var store: AppStore
+    @Binding var open: Bool
+    let instance: BucketInstance
+    let kind: BucketKind
+
+    func body(content: Content) -> some View {
+        if #available(iOS 16, *) {
+            if let app = kind.app {
+                content.fullScreenCover(isPresented: $open) {
+                    app(instance).environmentObject(store)
+                }
+            } else {
+                link(content)
+            }
+        } else {
+            link(content)
+        }
+    }
+
+    private func link(_ content: Content) -> some View {
+        content.background(
+            NavigationLink(isActive: $open) { BucketDetailHost(instance: instance, kind: kind) } label: { EmptyView() }
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .hidden()
+        )
     }
 }
 

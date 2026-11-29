@@ -27,6 +27,8 @@ struct BucketKind: Identifiable {
     var glance: (BucketInstance, BucketSize) -> AnyView = { _, _ in AnyView(EmptyView()) }
     /// Ansicht nach dem Antippen (nil = nicht antippbar)
     var detail: ((BucketInstance) -> AnyView)? = nil
+    /// Eigenständige App im Vollbild statt `detail` (ab iOS 16, z. B. Sport). Auf iOS 15 öffnet weiter `detail`.
+    var app: ((BucketInstance) -> AnyView)? = nil
     /// true = die Einträge in der Karte sind selbst antippbar (News, Sport);
     /// die ganze Karte öffnet dann nicht die Details, nur "Alle ›" im Kopf.
     var itemLinks = false

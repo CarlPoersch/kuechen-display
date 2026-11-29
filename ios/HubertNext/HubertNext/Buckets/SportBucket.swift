@@ -61,6 +61,10 @@ enum SportBucket {
         interests: ["sport"], blurb: "Live-Ergebnisse deiner Vereine, Sportler und Ligen.",
         glance: { inst, size in AnyView(SportGlance(follows: follows(inst.config), size: size)) },
         detail: { inst in AnyView(SportDetail(follows: follows(inst.config))) },
+        app: { _ in
+            if #available(iOS 16, *) { return AnyView(SportApp()) }
+            return AnyView(EmptyView())
+        },
         itemLinks: true,
         settings: { binding in AnyView(SportSettings(config: binding)) }
     )
@@ -183,6 +187,7 @@ enum SportBucket {
         let L = m.L ?? ""
         if m.isRace { return f.contains { $0.leagues.contains(L) } }
         return f.contains { x in
+            if x.kind == "match" { return x.ref == m.id }   // gemerktes Spiel (Stern am Spiel)
             guard x.leagues.contains(L) else { return false }
             if x.isLeague {
                 guard x.mode == "de" else { return true }
@@ -197,7 +202,7 @@ enum SportBucket {
     /// Favorit = Verein, Team, Sportler oder Land, dem man folgt (ganze Ligen zählen nicht)
     static func isFav(_ s: Match.Side, in m: Match, _ f: [SportFollow]) -> Bool {
         let L = m.L ?? ""
-        return f.contains { !$0.isLeague && $0.leagues.contains(L) && $0.matches(s) }
+        return f.contains { !$0.isLeague && $0.kind != "match" && $0.leagues.contains(L) && $0.matches(s) }
     }
 
     static func favDriver(_ id: String?, _ f: [SportFollow]) -> Bool {
@@ -206,8 +211,31 @@ enum SportBucket {
     }
 
     static func isFav(_ m: Match, _ f: [SportFollow]) -> Bool {
+        if isMarked(m, f) { return true }
         if m.isRace { return (m.field ?? []).contains { favDriver($0.id, f) } }
         return isFav(m.a, in: m, f) || isFav(m.b, in: m, f)
+    }
+
+    /// Spiel mit Stern gemerkt (Favoriten-Typ „match“)
+    static func isMarked(_ m: Match, _ f: [SportFollow]) -> Bool {
+        f.contains { $0.kind == "match" && $0.ref == m.id }
+    }
+
+    /// Favorit für ein gemerktes Spiel; `sub` = Anstoß (zum Aufräumen 2 Tage danach)
+    static func matchFollow(_ m: Match) -> SportFollow {
+        SportFollow(kind: "match", ref: m.id, name: m.isRace ? m.a.n : m.a.n + " – " + m.b.n, sport: m.sport,
+                    emoji: emoji[m.sport] ?? "🏆", sub: m.date, leagues: [m.L ?? m.lg ?? ""].filter { !$0.isEmpty })
+    }
+
+    /// Favorit für ein Team bzw. einen Spieler aus einem Spiel (Stern auf der Spielseite)
+    static func teamFollow(_ s: Match.Side, in m: Match) -> SportFollow {
+        let L = m.L ?? m.lg ?? ""
+        let nat = natLeagues.contains(L)
+        let kind = m.sport == "tn" ? "player" : nat ? "nat" : "team"
+        let leagues = m.sport == "fb" ? defaultLeagues(team: L, nat: nat) : [L]
+        return SportFollow(kind: kind, ref: s.id ?? s.full ?? s.n, name: s.full ?? s.n, sport: m.sport,
+                           emoji: emoji[m.sport] ?? "🏆",
+                           sub: (sportName[m.sport] ?? "") + " · " + (nat ? "Nationalmannschaft" : m.comp), leagues: leagues)
     }
 
     /// Überschrift, unter der ein Spiel steht: „Live“, der Tag („Heute“, „Morgen“, „Montag, 24.11.“) oder „Ergebnisse“
@@ -236,15 +264,31 @@ struct SportGlance: View {
     let follows: [SportFollow]
     let size: BucketSize
     @ObservedObject private var feed = FeedService.shared
+    @EnvironmentObject var store: AppStore
     @Environment(\.glanceSpace) private var space
+    /// Ab iOS 16: Tipp auf ein Spiel öffnet die Sport-App direkt auf diesem Spiel
+    @State private var openMatch: Match?
 
     private var leagues: [String] { SportBucket.leagues(follows) }
     private var key: String { FeedService.key(leagues) }
 
     var body: some View {
-        content.refreshing(id: key, every: { FeedService.shared.sportInterval(key) }) {
-            await FeedService.shared.loadSport(leagues: leagues)
+        content
+            .refreshing(id: key, every: { FeedService.shared.sportInterval(key) }) {
+                await FeedService.shared.loadSport(leagues: leagues)
+            }
+            .fullScreenCover(item: $openMatch) { m in
+                if #available(iOS 16, *) { SportApp(start: m).environmentObject(store) }
+            }
+    }
+
+    private func rowLabel(_ m: Match) -> some View {
+        HStack(spacing: 6) {
+            MatchRow(match: m, compact: true, follows: follows, timeOnly: true)
+            Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                .foregroundColor(Color(UIColor.tertiaryLabel))
         }
+        .padding(.vertical, 6).contentShape(Rectangle())
     }
 
     @ViewBuilder private var content: some View {
@@ -271,15 +315,13 @@ struct SportGlance: View {
                                 Divider()
                             }
                             // Jedes Spiel einzeln antippbar
-                            NavigationLink(destination: MatchDetailView(match: m, follows: follows)) {
-                                HStack(spacing: 6) {
-                                    MatchRow(match: m, compact: true, follows: follows, timeOnly: true)
-                                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
-                                        .foregroundColor(Color(UIColor.tertiaryLabel))
-                                }
-                                .padding(.vertical, 6).contentShape(Rectangle())
+                            if #available(iOS 16, *) {
+                                Button { SportNav.remember(m); openMatch = m } label: { rowLabel(m) }
+                                    .buttonStyle(.plain)
+                            } else {
+                                NavigationLink(destination: MatchDetailView(match: m, follows: follows)) { rowLabel(m) }
+                                    .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
