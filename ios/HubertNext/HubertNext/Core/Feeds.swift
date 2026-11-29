@@ -225,6 +225,12 @@ struct TeamPage: Decodable {
     let squad: [Player]
 }
 
+/// Nächstes Spiel je Team (Sport-Kachel)
+struct NextGames: Decodable {
+    struct Item: Decodable { let t: String; let m: Match }
+    let next: [Item]
+}
+
 /// Spieltermine eines Wettbewerbs (YYYYMMDD)
 struct LeagueCalendar: Decodable { let l: String; let days: [String] }
 
@@ -432,6 +438,22 @@ final class FeedService: ObservableObject {
                                                        URLQueryItem(name: "t", value: team)])
             teamAt[k] = Date()
         } catch { print("Team:", team, error) }
+    }
+
+    /// Nächste Spiele der Teams, denen man folgt – je Auswahl („132@soccer/ger.1,…|…“)
+    @Published private(set) var nextGames: [String: [Match]] = [:]
+    private var nextAt: [String: Date] = [:]
+
+    /// items: „Team@Wettbewerb,Wettbewerb“. Alle 15 Minuten (der Server hält den Spielplan 30 Minuten)
+    func loadNext(_ items: [String]) async {
+        let k = items.joined(separator: "|")
+        guard !items.isEmpty else { return }
+        if let t = nextAt[k], Date().timeIntervalSince(t) < 900 { return }
+        do {
+            let r: NextGames = try await spielGet("next", items.map { URLQueryItem(name: "t", value: $0) })
+            nextGames[k] = r.next.map(\.m)
+            nextAt[k] = Date()
+        } catch { print("Nächste Spiele:", error) }
     }
 
     @Published private(set) var calendars: [String: [String]] = [:]

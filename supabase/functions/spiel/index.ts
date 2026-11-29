@@ -6,6 +6,7 @@
 //   GET .../spiel/day?l=&d=YYYYMMDD&n=         Spiele eines Tages · GET .../spiel/h2h?l=&a=&b=  H2H
 //   GET .../spiel/days?l=a,b,c&d=YYYYMMDD      Spiele eines Tages in mehreren Wettbewerben (max. 4 Abrufe gleichzeitig)
 //   GET .../spiel/team?l=a,b&t=<team>          Teamseite: Saison und Kader · GET .../spiel/cal?l=  Spieltermine
+//   GET .../spiel/next?t=<team>@<l1>,<l2>&t=…  nächstes Spiel je Team (Sport-Kachel)
 // Quelle: ESPN. feeds/match bleibt für ältere App-Versionen unverändert.
 // Design: docs/specs/2026-11-28-sport-spielseite-design.md
 // ============================================================
@@ -611,6 +612,34 @@ async function cal(l: string) {
   return { l, days: [...days].sort() };
 }
 
+/// Nächstes Spiel je Team (vorne auf der Sport-Kachel, wie die nächste Folge bei Filme & Serien).
+///   GET .../spiel/next?t=<team>@<wettbewerb>,<wettbewerb>&t=…   höchstens 8 Teams, je 4 Wettbewerbe
+/// Quelle: Spielplan der kommenden Spiele (30 min gespeichert, derselbe wie auf der Teamseite), HockeyWeb-Saison.
+async function next(items: string[]) {
+  const list = items.slice(0, 8).map((s) => {
+    const i = s.lastIndexOf("@");
+    return { t: i > 0 ? s.slice(0, i) : "", ls: i > 0 ? s.slice(i + 1).split(",").filter(Boolean).slice(0, 4) : [] };
+  }).filter((x) => x.t && x.t.length <= 80 && x.ls.length);
+  const jobs = list.flatMap((x) => x.ls.map((l) => x.t + "\u0001" + l));
+  const found = await pool(jobs, 2, async (job) => {
+    const [t, l] = job.split("\u0001");
+    if (/^hw\/[a-z0-9-]+$/.test(l)) {
+      return (await hwGames(l.slice(3)).catch(() => [] as HwGame[])).filter((g) => g.home === t || g.away === t).map((g) => ({ t, m: hwMatch(g, l) }));
+    }
+    if (!/^\d+$/.test(t) || !/^[a-z]+\/[a-z0-9_.]+$/.test(l) || !ESPN_SPORT[l.split("/")[0]]) return [];
+    const j: any = await cached("fix:" + l + ":" + t, 30 * 60_000, () => getJson(ESPN + l + "/teams/" + t + "/schedule?fixture=true"));
+    return (j?.events ?? []).map((ev: any) => evMatch(ev, l)).filter((m: DayMatch | null): m is DayMatch => m !== null).map((m: DayMatch) => ({ t, m }));
+  });
+  const all = found.flat();
+  const out: { t: string; m: DayMatch }[] = [];
+  for (const x of list) {
+    const cands = all.filter((r) => r.t === x.t && r.m.state !== "post" && Date.parse(r.m.date) > Date.now() - 4 * 3600_000)
+      .map((r) => r.m).sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+    if (cands[0]) out.push({ t: x.t, m: cands[0] });
+  }
+  return { at: new Date().toISOString(), next: out };
+}
+
 /// HockeyWeb-Tabelle (z. B. Oberliga Süd mit den Selber Wölfen). Jede Zeile: <th> mit Platz, Logo, Name
 /// (lang + kurz) und Zonen-Markierung, dann 9 Zahlen: Pkt, Sp, S, SnV, NnV, N, Tore+, Tore−, Diff.
 const HW_ZONE: Record<string, { c: string; t: string }> = {
@@ -698,7 +727,7 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   const url = new URL(req.url);
   const what = url.pathname.split("/").filter(Boolean).pop() ?? "";
-  if (!["match", "table", "teams", "day", "days", "h2h", "team", "cal"].includes(what)) return new Response("Unbekannte Abfrage", { status: 404, headers: cors });
+  if (!["match", "table", "teams", "day", "days", "h2h", "team", "cal", "next"].includes(what)) return new Response("Unbekannte Abfrage", { status: 404, headers: cors });
   if (!(await keyOk(req.headers.get("x-kueche-key"))) && !(await userOk(req.headers.get("authorization")))) {
     return new Response("Kein Zugang", { status: 401, headers: cors });
   }
@@ -712,6 +741,7 @@ Deno.serve(async (req) => {
       : what === "h2h" ? await h2h(q.get("l") ?? "", q.get("a") ?? "", q.get("b") ?? "")
       : what === "team" ? await team((q.get("l") ?? "").split(",").filter(Boolean), q.get("t") ?? "")
       : what === "cal" ? await cal(q.get("l") ?? "")
+      : what === "next" ? await next(q.getAll("t"))
       : (q.get("l") ?? "").startsWith("hw/") ? await hwTable(q.get("l") ?? "")
       : await table(q.get("l") ?? "");
   } catch (e) {

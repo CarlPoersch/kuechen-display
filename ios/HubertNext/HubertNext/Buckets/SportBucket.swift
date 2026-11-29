@@ -271,20 +271,60 @@ struct SportGlance: View {
 
     private var leagues: [String] { SportBucket.leagues(follows) }
     private var key: String { FeedService.key(leagues) }
+    /// Teams, denen man folgt (Mannschaftssport): je „Team@Wettbewerb,…“ für „Deine Teams“
+    private var nextItems: [String] {
+        follows.filter { ($0.kind == "team" || $0.kind == "nat") && $0.sport != "tn" && $0.sport != "f1" && !$0.leagues.isEmpty }
+            .prefix(8).map { $0.ref + "@" + $0.leagues.prefix(4).joined(separator: ",") }
+    }
+    private var nextKey: String { nextItems.joined(separator: "|") }
+    /// Gestern, heute, morgen – statt 8 Tage auf einmal (die ganze Woche löste am 29.11. die ESPN-Sperre aus).
+    /// Was später kommt, zeigt „Deine Teams“.
+    private var recent: [Match]? {
+        guard let today = SportPick.games(leagues, day: 0, feed: feed) else { return nil }
+        return (SportPick.games(leagues, day: -1, feed: feed) ?? []) + today + (SportPick.games(leagues, day: 1, feed: feed) ?? [])
+    }
 
     var body: some View {
         content
-            .refreshing(id: key, every: { FeedService.shared.sportInterval(key) }) {
-                await FeedService.shared.loadSport(leagues: leagues)
+            .refreshing(id: key + "#" + nextKey, every: { min(SportPick.interval(leagues, day: 0), 300) }) {
+                guard !leagues.isEmpty else { return }
+                await SportPick.load(leagues, day: 0)
+                await FeedService.shared.loadDayFeed(leagues: leagues, date: SportPick.date(-1))
+                await FeedService.shared.loadDayFeed(leagues: leagues, date: SportPick.date(1))
+                await FeedService.shared.loadNext(nextItems)
             }
             .fullScreenCover(item: $openMatch) { m in
                 if #available(iOS 16, *) { SportApp(start: m).environmentObject(store) }
             }
     }
 
-    private func rowLabel(_ m: Match) -> some View {
+    /// Live zuerst, dann „Deine Teams“ (nächstes Spiel je Team, wie die nächste Folge bei Filme & Serien),
+    /// dann der Rest von gestern bis morgen. Stand der nächsten Spiele frisch aus dem Tages-Feed, wenn dort vorhanden.
+    private func arrange(_ rec: [Match]) -> ([Match], Set<String>) {
+        let base = SportBucket.pick(SportBucket.filter(rec, follows), follows)
+        var fresh: [String: Match] = [:]
+        for m in rec { fresh[m.id] = m }
+        var mine: [Match] = []
+        for n in feed.nextGames[nextKey] ?? [] {
+            let m = fresh[n.id] ?? n
+            if m.isLive || m.state == "post" || mine.contains(where: { $0.id == m.id }) { continue }
+            mine.append(m)
+        }
+        mine.sort { $0.start < $1.start }
+        let ids = Set(mine.map(\.id))
+        let live = base.filter { $0.isLive }
+        let rest = base.filter { !$0.isLive && !ids.contains($0.id) }
+        return (live + mine + rest, ids)
+    }
+
+    static func section(_ m: Match, _ mine: Set<String>) -> String {
+        if m.isLive { return "Live" }
+        return mine.contains(m.id) ? "Deine Teams" : SportBucket.group(m)
+    }
+
+    private func rowLabel(_ m: Match, timeOnly: Bool = true) -> some View {
         HStack(spacing: 6) {
-            MatchRow(match: m, compact: true, follows: follows, timeOnly: true)
+            MatchRow(match: m, compact: true, follows: follows, timeOnly: timeOnly)
             Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
                 .foregroundColor(Color(UIColor.tertiaryLabel))
         }
@@ -294,20 +334,22 @@ struct SportGlance: View {
     @ViewBuilder private var content: some View {
         if follows.isEmpty {
             Text("Folge Vereinen, Sportlern oder Ligen – über den Regler oben rechts").foregroundColor(Theme.secondary)
-        } else if let f = feed.sportFeeds[key] {
-            let list = SportBucket.pick(SportBucket.filter(f.matches, follows), follows)
+        } else if let rec = recent {
+            let arranged = arrange(rec)
+            let list = arranged.0, mineIDs = arranged.1
+            let sec: (Match) -> String = { m in Self.section(m, mineIDs) }
             if list.isEmpty {
                 Text("Gerade keine Spiele").foregroundColor(Theme.secondary)
             } else {
-                // Nach Tagen geordnet: Überschrift kostet extra Platz (wie bei den Terminen)
+                // Live, Deine Teams, dann nach Tagen: Überschrift kostet extra Platz (wie bei den Terminen)
                 let pages = Pages.split(list, height: space.height) { m, first, prev in
-                    54 + ((first || prev.map { SportBucket.group($0) != SportBucket.group(m) } ?? true) ? 20 : 0)
+                    54 + ((first || prev.map { sec($0) != sec(m) } ?? true) ? 20 : 0)
                 }
                 GlancePager(pages: pages) { page in
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(page.enumerated()), id: \.element.id) { i, m in
-                            if i == 0 || SportBucket.group(page[i - 1]) != SportBucket.group(m) {
-                                Text(SportBucket.group(m).uppercased())
+                            if i == 0 || sec(page[i - 1]) != sec(m) {
+                                Text(sec(m).uppercased())
                                     .font(.caption2.weight(.semibold))
                                     .foregroundColor(m.isLive ? .red : Theme.secondary)
                                     .frame(height: 20, alignment: .bottomLeading)
@@ -316,10 +358,10 @@ struct SportGlance: View {
                             }
                             // Jedes Spiel einzeln antippbar
                             if #available(iOS 16, *) {
-                                Button { SportNav.remember(m); openMatch = m } label: { rowLabel(m) }
+                                Button { SportNav.remember(m); openMatch = m } label: { rowLabel(m, timeOnly: !mineIDs.contains(m.id)) }
                                     .buttonStyle(.plain)
                             } else {
-                                NavigationLink(destination: MatchDetailView(match: m, follows: follows)) { rowLabel(m) }
+                                NavigationLink(destination: MatchDetailView(match: m, follows: follows)) { rowLabel(m, timeOnly: !mineIDs.contains(m.id)) }
                                     .buttonStyle(.plain)
                             }
                         }
