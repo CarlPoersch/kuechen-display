@@ -13,6 +13,8 @@ import SwiftUI
 enum SportRoute: Hashable {
     case match(String)      // Spiel-ID
     case league(String)     // Wettbewerb, z. B. "soccer/ger.1"
+    /// Spiele eines Tages: Sportart, Wettbewerb (nil = alle der Sportart), Tag (0 = heute)
+    case games(String, String?, Int)
 }
 
 /// Merkt sich Spiele, damit ein Ziel nur die ID braucht
@@ -40,7 +42,7 @@ struct SportApp: View {
     var body: some View {
         TabView(selection: $tab) {
             SportColumn(title: "Alle Spiele", start: start.map { SportRoute.match($0.id) }, close: close) {
-                SportGamesList(mode: .all)
+                SportAllGamesView()
             }
             .tabItem { Label("Alle Spiele", systemImage: "sportscourt") }.tag(Tab.games)
 
@@ -117,6 +119,8 @@ struct SportDestination: View {
             }
         case .league(let id):
             SportLeagueView(league: id)
+        case .games(let sport, let league, let day):
+            SportDayGamesView(sport: sport, league: league, day: day)
         }
     }
 }
@@ -152,64 +156,138 @@ enum SportGrouping {
     }
 }
 
-@available(iOS 16, *)
-struct SportGamesList: View {
-    /// all = Alle Spiele (alle Sportarten oder eine) · live = laufende Spiele ·
-    /// favs = nur Favoriten (Teams und Wettbewerbe). Immer alle Tage untereinander nach Datum und Uhrzeit (Carl, 29.11.).
-    enum Mode { case all, live, favs }
-    let mode: Mode
-
-    @EnvironmentObject var store: AppStore
-    @ObservedObject private var feed = FeedService.shared
-    @State private var sport = "all"                 // Filter Sportart, "all" = alle
-    @State private var back = 0                      // zusätzlich geladene Tage vor gestern (0…6)
-    @State private var dayFilter: Int?               // nil = alle Tage untereinander, sonst nur dieser Tag (0 = heute)
-    @State private var collapsed: Set<String> = []
-    @State private var scrolled = false
-
-    private var follows: [SportFollow] { SportFavs.list(store) }
-
-    /// Wettbewerbe: alle (bzw. die der Sportart) für Alle Spiele und Live, die eigenen für Favoriten
-    private var leagues: [String] {
-        if mode == .favs { return SportBucket.leagues(follows) }
-        let sports = sport == "all" ? feed.catalog : feed.catalog.filter { $0.id == sport }
-        return sports.flatMap { $0.leagues.map(\.id) }
+/// Gewählte Sportart: Standard ist die Sportart des ersten Favoriten, sonst Fußball (Carl, 29.11.)
+enum SportPick {
+    static func standard(_ follows: [SportFollow]) -> String { follows.first?.sport ?? "fb" }
+    static func leagues(_ sport: String, _ catalog: [SportCatalog]) -> [String] {
+        catalog.first { $0.id == sport }?.leagues.map(\.id) ?? []
     }
-    private var key: String { FeedService.key(leagues) }
-    private var loaded: [Match] { feed.sportFeeds[key]?.matches ?? [] }
-    /// Ältere Tage gibt es nur für Mannschaftssport (ESPN, HockeyWeb)
-    private var olderLeagues: [String] { leagues.filter { !$0.hasPrefix("tennis/") && $0 != "f1" } }
-    private var canGoBack: Bool { mode != .live && dayFilter == nil && !olderLeagues.isEmpty && back < 6 }
-    /// Frühester wählbarer Tag im Filter
-    private var earliest: Int { mode == .live || olderLeagues.isEmpty ? -1 : -7 }
+}
 
-    private func dayDate(_ d: Int) -> Date { Calendar.current.date(byAdding: .day, value: d, to: Date()) ?? Date() }
-    private func onDay(_ m: Match, _ d: Int) -> Bool { Fmt.dayDiff(m.start) == d }
+/// Auswahl der Sportart als Dropdown im Titel (wie Flashscore „Tennis ▼“)
+struct SportPickerTitle: View {
+    let catalog: [SportCatalog]
+    @Binding var sport: String
 
-    /// Alle Spiele, die gezeigt werden (laufender Feed ab gestern + geladene ältere Tage)
-    private var shown: [Match] {
-        var list = loaded
-        if back > 0 {
-            for d in (-1 - back)...(-2) { list += feed.dayFeeds[feed.dayKey(olderLeagues, dayDate(d))] ?? [] }
+    var body: some View {
+        Menu {
+            Picker("Sportart", selection: $sport) {
+                ForEach(catalog) { s in Text(s.emoji + " " + s.name).tag(s.id) }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text((SportBucket.emoji[sport] ?? "") + " " + (SportBucket.sportName[sport] ?? sport))
+                    .font(.headline).foregroundColor(.primary)
+                Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundColor(Theme.secondary)
+            }
         }
-        if let d = dayFilter { list = list.filter { onDay($0, d) } }
-        switch mode {
-        case .all: return list
-        case .live: return list.filter(\.isLive)
-        case .favs: return SportBucket.filter(list, follows)
-        }
+        .accessibilityLabel("Sportart wählen")
     }
+}
+
+/// Tageszeile wie Flashscore: GESTERN · HEUTE 29.11. · MO 30.11. … (+7), seitlich wischbar, Standard heute
+struct SportDayStrip: View {
+    @Binding var day: Int
+
+    private static let wd: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "de_DE"); f.dateFormat = "EE"; return f }()
+    private static let dm: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "de_DE"); f.dateFormat = "dd.MM."; return f }()
 
     var body: some View {
         ScrollViewReader { proxy in
-            List { rows }
-                .listStyle(.insetGrouped)
-                .onChange(of: feed.sportFeeds[key] != nil) { ready in
-                    // Beim Öffnen zu „Heute“ springen (gestern steht darüber)
-                    guard ready, !scrolled else { return }
-                    scrolled = true
-                    proxy.scrollTo("tag0", anchor: .top)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(-1...7, id: \.self) { d in item(d).id(d) }
                 }
+                .padding(.horizontal, 8)
+            }
+            .onAppear { proxy.scrollTo(day, anchor: .center) }
+            .onChange(of: day) { d in withAnimation { proxy.scrollTo(d, anchor: .center) } }
+        }
+        .padding(.top, 4)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func item(_ d: Int) -> some View {
+        let date = Calendar.current.date(byAdding: .day, value: d, to: Date()) ?? Date()
+        let on = d == day
+        let top = d == -1 ? "GESTERN" : d == 0 ? "HEUTE" : d == 1 ? "MORGEN" : Self.wd.string(from: date).replacingOccurrences(of: ".", with: "").uppercased()
+        return Button { day = d } label: {
+            VStack(spacing: 2) {
+                Text(top).font(.caption.weight(.semibold))
+                Text(Self.dm.string(from: date)).font(.subheadline.weight(.semibold).monospacedDigit())
+                Capsule().fill(on ? Theme.accent : Color.clear).frame(height: 3).padding(.top, 4)
+            }
+            .foregroundColor(on ? Theme.accent : .primary)
+            .frame(minWidth: 72)
+            .padding(.horizontal, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// Anzahl laufender Spiele (rot) und aller Spiele, wie Flashscore
+struct SportCounts: View {
+    let live: Int
+    let total: Int
+    var body: some View {
+        HStack(spacing: 10) {
+            if live > 0 {
+                Text("\(live)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundColor(.white)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.red))
+            }
+            Text("\(total)").font(.subheadline.monospacedDigit()).foregroundColor(Theme.secondary).frame(minWidth: 24, alignment: .trailing)
+        }
+    }
+}
+
+/// Reiter „Alle Spiele“: Sportart (Dropdown), Tag (Zeile), darunter die Wettbewerbe des Tages mit Anzahl
+@available(iOS 16, *)
+struct SportAllGamesView: View {
+    @EnvironmentObject var store: AppStore
+    @ObservedObject private var feed = FeedService.shared
+    @State private var sport: String?
+    @State private var day = 0
+
+    private var follows: [SportFollow] { SportFavs.list(store) }
+    private var current: String { sport ?? SportPick.standard(follows) }
+    private var leagues: [String] { SportPick.leagues(current, feed.catalog) }
+    private var key: String { FeedService.key(leagues) }
+    private var games: [Match] { (feed.sportFeeds[key]?.matches ?? []).filter { Fmt.dayDiff($0.start) == day } }
+
+    var body: some View {
+        List {
+            if feed.catalog.isEmpty || feed.sportFeeds[key] == nil {
+                Section { ProgressView().frame(maxWidth: .infinity) }
+            } else if games.isEmpty {
+                Section { Text("An diesem Tag keine Spiele.").foregroundColor(Theme.secondary) }
+            } else {
+                Section {
+                    NavigationLink(value: SportRoute.games(current, nil, day)) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "list.bullet").foregroundColor(Theme.secondary).frame(width: 28)
+                            Text("Alle Spiele").font(.headline)
+                            Spacer()
+                            SportCounts(live: games.filter(\.isLive).count, total: games.count)
+                        }
+                    }
+                }
+                let groups = SportGrouping.groups(games, follows)
+                let mine = groups.filter { g in follows.contains { $0.isLeague && $0.ref == g.id } || g.matches.contains { SportBucket.isFav($0, follows) } }
+                let rest = groups.filter { g in !mine.contains { $0.id == g.id } }
+                if !mine.isEmpty { Section(header: Text("Meine Wettbewerbe")) { ForEach(mine) { compRow($0) } } }
+                if !rest.isEmpty { Section(header: Text(mine.isEmpty ? "Wettbewerbe" : "Weitere Wettbewerbe")) { ForEach(rest) { compRow($0) } } }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .safeAreaInset(edge: .top, spacing: 0) { SportDayStrip(day: $day) }
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                SportPickerTitle(catalog: feed.catalog, sport: Binding(get: { current }, set: { sport = $0 }))
+            }
         }
         .task { if feed.catalog.isEmpty { await feed.loadCatalog() } }
         .refreshing(id: key, every: { FeedService.shared.sportInterval(key) }) {
@@ -217,165 +295,174 @@ struct SportGamesList: View {
             await FeedService.shared.loadSport(leagues: leagues)
             await SportLogos.shared.load(leagues)
         }
-        .task(id: key + "@\(back)") {
-            guard back > 0 else { return }
-            for d in (-1 - back)...(-2) { await FeedService.shared.loadDay(leagues: olderLeagues, date: dayDate(d)) }
+    }
+
+    private func compRow(_ g: SportGroup) -> some View {
+        NavigationLink(value: SportRoute.games(current, g.id, day)) {
+            HStack(spacing: 12) {
+                Text(SportBucket.emoji[g.sport] ?? "🏆").frame(width: 28)
+                Text(g.comp).lineLimit(1)
+                Spacer(minLength: 6)
+                SportCounts(live: g.matches.filter(\.isLive).count, total: g.matches.count)
+            }
         }
-        .onChange(of: sport) { _ in back = 0; scrolled = false; if let d = dayFilter, d < earliest { dayFilter = nil } }
-        // Ein Tag vor gestern im Filter: die Tage bis dorthin nachladen
-        .onChange(of: dayFilter) { d in if let d = d, d < -1 { back = max(back, -1 - d) } }
+    }
+}
+
+/// Spiele eines Tages – eines Wettbewerbs oder aller Wettbewerbe der Sportart
+@available(iOS 16, *)
+struct SportDayGamesView: View {
+    let sport: String
+    let league: String?
+    let day: Int
+    @EnvironmentObject var store: AppStore
+    @ObservedObject private var feed = FeedService.shared
+
+    private var follows: [SportFollow] { SportFavs.list(store) }
+    private var leagues: [String] { SportPick.leagues(sport, feed.catalog) }
+    private var key: String { FeedService.key(leagues) }
+    private var games: [Match] {
+        (feed.sportFeeds[key]?.matches ?? []).filter { Fmt.dayDiff($0.start) == day && (league == nil || ($0.L ?? $0.lg) == league) }
+    }
+    private var title: String {
+        let d = Fmt.dayLabel(Calendar.current.date(byAdding: .day, value: day, to: Date()) ?? Date())
+        return (league.map { SportBucket.leagueName($0) } ?? "Alle Spiele") + " · " + d
+    }
+
+    var body: some View {
+        List {
+            if feed.sportFeeds[key] == nil {
+                Section { ProgressView().frame(maxWidth: .infinity) }
+            } else if games.isEmpty {
+                Section { Text("Keine Spiele.").foregroundColor(Theme.secondary) }
+            }
+            ForEach(SportGrouping.groups(games, follows)) { g in
+                Section {
+                    if league == nil { SportGroupHeader(group: g) }
+                    ForEach(g.matches) { m in SportGameRow(match: m, follows: follows) }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                if let l = league {
+                    NavigationLink(value: SportRoute.league(l)) { Image(systemName: "info.circle") }
+                        .accessibilityLabel("Wettbewerb öffnen")
+                }
+            }
+        }
+        .refreshing(id: key, every: { FeedService.shared.sportInterval(key) }) {
+            guard !leagues.isEmpty else { return }
+            await FeedService.shared.loadSport(leagues: leagues)
+            await SportLogos.shared.load(leagues)
+        }
+    }
+}
+
+/// Live (Sportart per Dropdown, laufende Spiele direkt) und Favoriten (Tage untereinander, nur Favoriten)
+@available(iOS 16, *)
+struct SportGamesList: View {
+    enum Mode { case live, favs }
+    let mode: Mode
+
+    @EnvironmentObject var store: AppStore
+    @ObservedObject private var feed = FeedService.shared
+    @State private var sport: String?
+    @State private var scrolled = false
+
+    private var follows: [SportFollow] { SportFavs.list(store) }
+    private var current: String { sport ?? SportPick.standard(follows) }
+    private var leagues: [String] { mode == .favs ? SportBucket.leagues(follows) : SportPick.leagues(current, feed.catalog) }
+    private var key: String { FeedService.key(leagues) }
+    private var shown: [Match] {
+        let list = feed.sportFeeds[key]?.matches ?? []
+        return mode == .live ? list.filter(\.isLive) : SportBucket.filter(list, follows)
+    }
+    private func dayDate(_ d: Int) -> Date { Calendar.current.date(byAdding: .day, value: d, to: Date()) ?? Date() }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            List { rows }
+                .listStyle(.insetGrouped)
+                .onChange(of: feed.sportFeeds[key] != nil) { ready in
+                    // Favoriten: beim Öffnen zu „Heute“ springen (gestern steht darüber)
+                    guard ready, !scrolled, mode == .favs else { return }
+                    scrolled = true
+                    proxy.scrollTo("tag0", anchor: .top)
+                }
+        }
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                if mode == .live {
+                    SportPickerTitle(catalog: feed.catalog, sport: Binding(get: { current }, set: { sport = $0 }))
+                }
+            }
+        }
+        .task { if feed.catalog.isEmpty { await feed.loadCatalog() } }
+        .refreshing(id: key, every: { FeedService.shared.sportInterval(key) }) {
+            guard !leagues.isEmpty else { return }
+            await FeedService.shared.loadSport(leagues: leagues)
+            await SportLogos.shared.load(leagues)
+        }
     }
 
     @ViewBuilder private var rows: some View {
-        if mode != .favs {
-            Section { SportSportBar(sports: feed.catalog, sport: $sport) }
-                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-        }
-        if mode != .live {
-            Section { SportDayBar(day: $dayFilter, from: earliest) }
-                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-        }
         if mode == .favs && follows.isEmpty {
             Section { Text("Noch keine Favoriten. Setz einen Stern an einer Mannschaft oder einem Wettbewerb.").foregroundColor(Theme.secondary) }
         } else if leagues.isEmpty || feed.sportFeeds[key] == nil {
             Section { ProgressView().frame(maxWidth: .infinity) }
         } else {
-            if canGoBack {
-                Section {
-                    Button { withAnimation { back += 1 } } label: {
-                        Label("Frühere Spiele anzeigen", systemImage: "arrow.up.circle")
-                    }
-                }
-            }
             let list = shown
             if list.isEmpty {
                 Section {
-                    Text(mode == .live ? "Gerade läuft kein Spiel."
-                         : dayFilter != nil ? "An diesem Tag keine Spiele."
-                         : mode == .favs ? "Zwischen gestern und nächster Woche keine Spiele deiner Favoriten."
-                         : "Keine Spiele zwischen gestern und nächster Woche.")
+                    Text(mode == .live ? "Gerade läuft kein Spiel." : "Zwischen gestern und nächster Woche keine Spiele deiner Favoriten.")
                         .foregroundColor(Theme.secondary)
                 }
             }
-            // Tage untereinander: Tag als Überschrift, darin nach Wettbewerb und Uhrzeit
-            let days = Array(Set(list.map { Fmt.dayDiff($0.start) })).sorted()
-            ForEach(days, id: \.self) { d in
-                Section {
-                    Text(Fmt.dayLabel(dayDate(d)))
-                        .font(.title3.weight(.bold))
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 0, trailing: 0))
-                        .id("tag\(d)")
+            if mode == .live {
+                groupSections(list)
+            } else {
+                // Tage untereinander: Tag als Überschrift, darin nach Wettbewerb und Uhrzeit
+                let days = Array(Set(list.map { Fmt.dayDiff($0.start) })).sorted()
+                ForEach(days, id: \.self) { d in
+                    Section {
+                        Text(Fmt.dayLabel(dayDate(d)))
+                            .font(.title3.weight(.bold))
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 0, trailing: 0))
+                            .id("tag\(d)")
+                    }
+                    groupSections(list.filter { Fmt.dayDiff($0.start) == d })
                 }
-                sections(list.filter { onDay($0, d) }, day: d)
             }
         }
     }
 
-    @ViewBuilder private func sections(_ list: [Match], day: Int) -> some View {
+    @ViewBuilder private func groupSections(_ list: [Match]) -> some View {
         ForEach(SportGrouping.groups(list, follows)) { g in
-            let gid = "\(day)|" + g.id
             Section {
-                SportGroupHeader(group: g, collapsed: collapsed.contains(gid)) {
-                    withAnimation { if collapsed.contains(gid) { collapsed.remove(gid) } else { collapsed.insert(gid) } }
-                }
-                if !collapsed.contains(gid) {
-                    ForEach(g.matches) { m in SportGameRow(match: m, follows: follows) }
-                }
+                SportGroupHeader(group: g)
+                ForEach(g.matches) { m in SportGameRow(match: m, follows: follows) }
             }
         }
     }
 }
 
-/// Filter Sportart (wie in Flashscore oben)
-struct SportSportBar: View {
-    let sports: [SportCatalog]
-    @Binding var sport: String
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                chip("all", "Alle")
-                ForEach(sports) { s in chip(s.id, s.emoji + " " + s.name) }
-            }
-            .padding(.horizontal, 16).padding(.vertical, 4)
-        }
-    }
-
-    private func chip(_ id: String, _ title: String) -> some View {
-        let on = id == sport
-        return Button { withAnimation { sport = id } } label: {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 14).padding(.vertical, 7)
-                .foregroundColor(on ? .white : .primary)
-                .background(Capsule().fill(on ? Theme.accent : Theme.card))
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// Filter Tag: „Alle Tage“ (untereinander) oder ein einzelner Tag von `from` bis +7
-struct SportDayBar: View {
-    @Binding var day: Int?
-    var from = -1
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    chip(nil, "Alle Tage").id(99)
-                    ForEach(from...7, id: \.self) { d in chip(d, label(d)).id(d) }
-                }
-                .padding(.horizontal, 16).padding(.vertical, 4)
-            }
-            .onAppear { proxy.scrollTo(day ?? 99, anchor: .center) }
-        }
-    }
-
-    private func chip(_ d: Int?, _ title: String) -> some View {
-        let on = d == day
-        return Button { withAnimation { day = d } } label: {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 14).padding(.vertical, 7)
-                .foregroundColor(on ? .white : .primary)
-                .background(Capsule().fill(on ? Theme.accent : Theme.card))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func label(_ d: Int) -> String {
-        let date = Calendar.current.date(byAdding: .day, value: d, to: Date()) ?? Date()
-        if (-1...1).contains(d) { return Fmt.dayLabel(date) }
-        let f = DateFormatter(); f.locale = Locale(identifier: "de_DE"); f.dateFormat = "EEEEEE d.M."
-        return f.string(from: date)
-    }
-}
-
-/// Kopfzeile eines Wettbewerbs: Sportart, Name (öffnet den Wettbewerb), Einklappen
+/// Kopfzeile eines Wettbewerbs: Sportart und Name, Tipp öffnet den Wettbewerb
 @available(iOS 16, *)
 struct SportGroupHeader: View {
     let group: SportGroup
-    let collapsed: Bool
-    let toggle: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            NavigationLink(value: SportRoute.league(group.id)) {
-                HStack(spacing: 8) {
-                    Text(SportBucket.emoji[group.sport] ?? "🏆")
-                    Text(group.comp.uppercased())
-                        .font(.caption.weight(.semibold)).foregroundColor(Theme.secondary).lineLimit(1)
-                }
+        NavigationLink(value: SportRoute.league(group.id)) {
+            HStack(spacing: 8) {
+                Text(SportBucket.emoji[group.sport] ?? "🏆")
+                Text(group.comp.uppercased())
+                    .font(.caption.weight(.semibold)).foregroundColor(Theme.secondary).lineLimit(1)
             }
-            Button(action: toggle) {
-                Image(systemName: collapsed ? "chevron.down" : "chevron.up")
-                    .font(.caption.weight(.semibold)).foregroundColor(Theme.secondary)
-                    .frame(width: 32, height: 28)
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(collapsed ? "Aufklappen" : "Einklappen")
         }
         .listRowBackground(Color(UIColor.tertiarySystemGroupedBackground))
     }
