@@ -140,7 +140,7 @@ enum SportGrouping {
     static func groups(_ list: [Match], _ follows: [SportFollow]) -> [SportGroup] {
         let by = Dictionary(grouping: list) { $0.L ?? $0.lg ?? $0.comp }
         let groups = by.map { k, v in
-            SportGroup(id: k, comp: v.first?.comp ?? SportBucket.leagueName(k), sport: v.first?.sport ?? "fb",
+            SportGroup(id: k, comp: SportBucket.leagueName(k) != k ? SportBucket.leagueName(k) : (v.first?.comp ?? k), sport: v.first?.sport ?? "fb",
                        matches: v.sorted { $0.start < $1.start })
         }
         func rank(_ g: SportGroup) -> Int {
@@ -159,6 +159,36 @@ enum SportGrouping {
 /// Gewählte Sportart: Standard ist die Sportart des ersten Favoriten, sonst Fußball (Carl, 29.11.)
 enum SportPick {
     static func standard(_ follows: [SportFollow]) -> String { follows.first?.sport ?? "fb" }
+    static func date(_ day: Int) -> Date { Calendar.current.date(byAdding: .day, value: day, to: Date()) ?? Date() }
+
+    /// Spiele eines Tages: Mannschaftssport aus „spiel/days“ (nur dieser Tag), Tennis und Formel 1 aus „sport/feed“.
+    /// nil = noch nicht geladen.
+    static func games(_ leagues: [String], day: Int, feed: FeedService) -> [Match]? {
+        let team = FeedService.dayLeagues(leagues)
+        let other = leagues.filter { !team.contains($0) }
+        let a: [Match]? = team.isEmpty ? [] : feed.dayFeeds[feed.dayKey(team, date(day))]
+        let b: [Match]? = other.isEmpty ? [] : feed.sportFeeds[FeedService.key(other)]?.matches
+        guard let x = a, let y = b else { return nil }
+        return (x + y).filter { Fmt.dayDiff($0.start) == day }
+    }
+
+    static func load(_ leagues: [String], day: Int) async {
+        let feed = FeedService.shared
+        await feed.loadDayFeed(leagues: leagues, date: date(day))
+        let other = leagues.filter { !FeedService.dayLeagues(leagues).contains($0) }
+        if !other.isEmpty { await feed.loadSport(leagues: other) }
+        await SportLogos.shared.load(leagues)
+    }
+
+    static func interval(_ leagues: [String], day: Int) -> TimeInterval {
+        let feed = FeedService.shared
+        let team = FeedService.dayLeagues(leagues)
+        let other = leagues.filter { !team.contains($0) }
+        let a = team.isEmpty ? 600 : feed.dayInterval(feed.dayKey(team, date(day)), date: date(day))
+        let b = other.isEmpty ? 600 : feed.sportInterval(FeedService.key(other))
+        return min(a, b)
+    }
+
     /// "all" = alle Sportarten (nur unter Live)
     static func leagues(_ sport: String, _ catalog: [SportCatalog]) -> [String] {
         if sport == "all" { return catalog.flatMap { $0.leagues.map(\.id) } }
@@ -261,11 +291,12 @@ struct SportAllGamesView: View {
     private var current: String { sport ?? SportPick.standard(follows) }
     private var leagues: [String] { SportPick.leagues(current, feed.catalog) }
     private var key: String { FeedService.key(leagues) }
-    private var games: [Match] { (feed.sportFeeds[key]?.matches ?? []).filter { Fmt.dayDiff($0.start) == day } }
+    private var loadedGames: [Match]? { SportPick.games(leagues, day: day, feed: feed) }
+    private var games: [Match] { loadedGames ?? [] }
 
     var body: some View {
         List {
-            if feed.catalog.isEmpty || feed.sportFeeds[key] == nil {
+            if feed.catalog.isEmpty || loadedGames == nil {
                 Section { ProgressView().frame(maxWidth: .infinity) }
             } else if games.isEmpty {
                 Section { Text("An diesem Tag keine Spiele.").foregroundColor(Theme.secondary) }
@@ -295,10 +326,9 @@ struct SportAllGamesView: View {
             }
         }
         .task { if feed.catalog.isEmpty { await feed.loadCatalog() } }
-        .refreshing(id: key, every: { FeedService.shared.sportInterval(key) }) {
+        .refreshing(id: key + "@\(day)", every: { SportPick.interval(leagues, day: day) }) {
             guard !leagues.isEmpty else { return }
-            await FeedService.shared.loadSport(leagues: leagues)
-            await SportLogos.shared.load(leagues)
+            await SportPick.load(leagues, day: day)
         }
     }
 
@@ -326,8 +356,9 @@ struct SportDayGamesView: View {
     private var follows: [SportFollow] { SportFavs.list(store) }
     private var leagues: [String] { SportPick.leagues(sport, feed.catalog) }
     private var key: String { FeedService.key(leagues) }
+    private var loadedGames: [Match]? { SportPick.games(leagues, day: day, feed: feed) }
     private var games: [Match] {
-        (feed.sportFeeds[key]?.matches ?? []).filter { Fmt.dayDiff($0.start) == day && (league == nil || ($0.L ?? $0.lg) == league) }
+        (loadedGames ?? []).filter { league == nil || ($0.L ?? $0.lg) == league }
     }
     private var title: String {
         let d = Fmt.dayLabel(Calendar.current.date(byAdding: .day, value: day, to: Date()) ?? Date())
@@ -336,7 +367,7 @@ struct SportDayGamesView: View {
 
     var body: some View {
         List {
-            if feed.sportFeeds[key] == nil {
+            if loadedGames == nil {
                 Section { ProgressView().frame(maxWidth: .infinity) }
             } else if games.isEmpty {
                 Section { Text("Keine Spiele.").foregroundColor(Theme.secondary) }
@@ -359,10 +390,9 @@ struct SportDayGamesView: View {
                 }
             }
         }
-        .refreshing(id: key, every: { FeedService.shared.sportInterval(key) }) {
+        .refreshing(id: key + "@\(day)", every: { SportPick.interval(leagues, day: day) }) {
             guard !leagues.isEmpty else { return }
-            await FeedService.shared.loadSport(leagues: leagues)
-            await SportLogos.shared.load(leagues)
+            await SportPick.load(leagues, day: day)
         }
     }
 }
@@ -383,8 +413,14 @@ struct SportGamesList: View {
     private var current: String { sport ?? "all" }
     private var leagues: [String] { mode == .favs ? SportBucket.leagues(follows) : SportPick.leagues(current, feed.catalog) }
     private var key: String { FeedService.key(leagues) }
+    /// Live: nur heute (und gestern, für Spiele über Mitternacht) aus „spiel/days“; Favoriten: „sport/feed“ der eigenen Wettbewerbe
+    private var loaded: [Match]? {
+        if mode == .favs { return feed.sportFeeds[key]?.matches }
+        guard let today = SportPick.games(leagues, day: 0, feed: feed) else { return nil }
+        return today + (SportPick.games(leagues, day: -1, feed: feed) ?? [])
+    }
     private var shown: [Match] {
-        let list = feed.sportFeeds[key]?.matches ?? []
+        let list = loaded ?? []
         return mode == .live ? list.filter(\.isLive) : SportBucket.filter(list, follows)
     }
     private func dayDate(_ d: Int) -> Date { Calendar.current.date(byAdding: .day, value: d, to: Date()) ?? Date() }
@@ -393,7 +429,7 @@ struct SportGamesList: View {
         ScrollViewReader { proxy in
             List { rows }
                 .listStyle(.insetGrouped)
-                .onChange(of: feed.sportFeeds[key] != nil) { ready in
+                .onChange(of: loaded != nil) { ready in
                     // Favoriten: beim Öffnen zu „Heute“ springen (gestern steht darüber)
                     guard ready, !scrolled, mode == .favs else { return }
                     scrolled = true
@@ -408,17 +444,23 @@ struct SportGamesList: View {
             }
         }
         .task { if feed.catalog.isEmpty { await feed.loadCatalog() } }
-        .refreshing(id: key, every: { FeedService.shared.sportInterval(key) }) {
+        .refreshing(id: key, every: { mode == .live ? min(30, SportPick.interval(leagues, day: 0)) : FeedService.shared.sportInterval(key) }) {
             guard !leagues.isEmpty else { return }
-            await FeedService.shared.loadSport(leagues: leagues)
-            await SportLogos.shared.load(leagues)
+            if mode == .live {
+                await SportPick.load(leagues, day: 0)
+                // Gestern nur einmal (für Spiele, die über Mitternacht laufen)
+                await FeedService.shared.loadDayFeed(leagues: leagues, date: SportPick.date(-1))
+            } else {
+                await FeedService.shared.loadSport(leagues: leagues)
+                await SportLogos.shared.load(leagues)
+            }
         }
     }
 
     @ViewBuilder private var rows: some View {
         if mode == .favs && follows.isEmpty {
             Section { Text("Noch keine Favoriten. Setz einen Stern an einer Mannschaft oder einem Wettbewerb.").foregroundColor(Theme.secondary) }
-        } else if leagues.isEmpty || feed.sportFeeds[key] == nil {
+        } else if leagues.isEmpty || loaded == nil {
             Section { ProgressView().frame(maxWidth: .infinity) }
         } else {
             let list = shown

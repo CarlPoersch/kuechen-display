@@ -45,22 +45,38 @@ async function userOk(auth: string | null): Promise<boolean> {
 
 // ---------- Zwischenspeicher (fällt eine Quelle aus: letzter guter Stand) ----------
 const cache = new Map<string, { at: number; val: unknown }>();
+// Nach einem Fehler 2 Minuten nicht neu versuchen – sonst bleibt ESPN gereizt (HTTP 403, 29.11.)
+const failedAt = new Map<string, number>();
 async function cached<T>(key: string, ms: number, load: () => Promise<T>): Promise<T | null> {
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < ms) return hit.val as T;
+  const failed = failedAt.get(key);
+  if (failed && Date.now() - failed < 120_000) return hit ? (hit.val as T) : null;
   try {
     const val = await load();
     cache.set(key, { at: Date.now(), val });
+    failedAt.delete(key);
     return val;
   } catch (e) {
+    failedAt.set(key, Date.now());
     console.error("Quelle fehlgeschlagen:", key, String(e));
     return hit ? (hit.val as T) : null;
   }
 }
+// Höchstens 4 ESPN-Abrufe gleichzeitig (vorher bis zu ~200 auf einmal)
+let running = 0;
+const waiting: (() => void)[] = [];
+async function slot<T>(f: () => Promise<T>): Promise<T> {
+  if (running >= 4) await new Promise<void>((r) => waiting.push(r));
+  running++;
+  try { return await f(); } finally { running--; waiting.shift()?.(); }
+}
 async function getJson(url: string) {
-  const r = await fetch(url, { headers: UA });
-  if (!r.ok) throw new Error("HTTP " + r.status + " " + url);
-  return await r.json();
+  return await slot(async () => {
+    const r = await fetch(url, { headers: UA });
+    if (!r.ok) throw new Error("HTTP " + r.status + " " + url);
+    return await r.json();
+  });
 }
 async function getText(url: string) {
   const r = await fetch(url, { headers: { ...UA, "Accept": "text/html" } });

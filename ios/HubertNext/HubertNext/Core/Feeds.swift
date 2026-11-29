@@ -377,16 +377,31 @@ final class FeedService: ObservableObject {
     }
     func dayKey(_ leagues: [String], _ d: Date) -> String { Self.key(leagues) + ":" + Self.ymd(d) }
 
-    func loadDay(leagues: [String], date: Date) async {
-        let k = dayKey(leagues, date)
-        guard dayFeeds[k] == nil else { return }       // vergangene Tage ändern sich nicht mehr
-        var all: [Match] = []
-        for l in leagues {
-            let q = [URLQueryItem(name: "l", value: l), URLQueryItem(name: "d", value: Self.ymd(date)),
-                     URLQueryItem(name: "n", value: SportBucket.leagueName(l))]
-            if let f: SportFeed = try? await spielGet("day", q) { all += f.matches }
-        }
-        dayFeeds[k] = all
+    private var dayFeedAt: [String: Date] = [:]
+
+    /// Vergangene Tage ändern sich nicht mehr, kommende selten; heute je nach Live-Spielen
+    func dayInterval(_ k: String, date: Date) -> TimeInterval {
+        let dd = Fmt.dayDiff(date)
+        if dd < 0 { return 24 * 3600 }
+        if dd > 0 { return 600 }
+        return (dayFeeds[k]?.contains { $0.isLive } ?? false) ? 30 : 120
+    }
+
+    /// Mannschaftssport, die nur einen Tag braucht (ESPN, HockeyWeb) – ein Abruf an „spiel/days“.
+    /// Warum nicht „sport/feed“: der lädt 8 Tage je Wettbewerb; bei allen Sportarten sperrte ESPN (HTTP 403, 29.11.).
+    static func dayLeagues(_ leagues: [String]) -> [String] { leagues.filter { !$0.hasPrefix("tennis/") && $0 != "f1" } }
+
+    func loadDayFeed(leagues: [String], date: Date) async {
+        let team = Self.dayLeagues(leagues)
+        guard !team.isEmpty else { return }
+        let k = dayKey(team, date)
+        if let t = dayFeedAt[k], Date().timeIntervalSince(t) < dayInterval(k, date: date) - 2 { return }
+        do {
+            let f: SportFeed = try await spielGet("days", [URLQueryItem(name: "l", value: team.joined(separator: ",")),
+                                                            URLQueryItem(name: "d", value: Self.ymd(date))])
+            dayFeeds[k] = f.matches
+            dayFeedAt[k] = Date()
+        } catch { print("Spieltag:", error) }
     }
 
     // MARK: Tabellen
