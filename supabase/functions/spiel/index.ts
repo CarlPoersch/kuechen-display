@@ -3,6 +3,7 @@
 //   GET .../spiel/match?lg=ger.1&id=<spiel>   Tore, Karten, Statistik, Aufstellung mit Positionen
 //   GET .../spiel/table?l=soccer/ger.1        Tabelle bzw. Gruppen, Zonen, Form je Team
 //   GET .../spiel/teams?l=soccer/ger.1        Wappen je Team (auch hw/<liga>)
+//   GET .../spiel/day?l=&d=YYYYMMDD&n=         Spiele eines Tages · GET .../spiel/h2h?l=&a=&b=  H2H
 // Quelle: ESPN. feeds/match bleibt für ältere App-Versionen unverändert.
 // Design: docs/specs/2026-11-28-sport-spielseite-design.md
 // ============================================================
@@ -301,11 +302,187 @@ async function teamLogos(l: string): Promise<{ l: string; logos: Record<string, 
 }
 
 // ============================================================
+// SPIELTAG UND H2H (Etappe 2)
+//   GET .../spiel/day?l=<liga>&d=YYYYMMDD&n=<Name>   Spiele eines Tages (ESPN-Mannschaftssport, HockeyWeb)
+//   GET .../spiel/h2h?l=<liga>&a=<Team>&b=<Team>      letzte Spiele beider Teams + direkte Duelle
+// Gleiches Spiel-Format wie "sport/feed". Nichts selbst berechnet außer Zählen.
+// ============================================================
+const ESPN_SPORT: Record<string, string> = { soccer: "fb", basketball: "bb", hockey: "ih", football: "af", baseball: "bs" };
+
+/// Ortszeit Berlin → UTC (Sommerzeit: letzter Sonntag im März bis letzter Sonntag im Oktober)
+function berlin(y: number, m: number, d: number, hh: number, mm: number): string {
+  const lastSunday = (month: number) => { const t = new Date(Date.UTC(y, month + 1, 0)); t.setUTCDate(t.getUTCDate() - t.getUTCDay()); return t; };
+  const local = Date.UTC(y, m - 1, d, hh, mm);
+  const start = lastSunday(2).getTime() + 3600_000, end = lastSunday(9).getTime() + 3600_000;
+  const off = local - 2 * 3600_000 >= start && local - 2 * 3600_000 < end ? 2 : 1;
+  return new Date(local - off * 3600_000).toISOString();
+}
+type HwGame = { gid: string; lg: string; date: string; home: string; away: string; hs?: string; as?: string; live: boolean; detail: string; homeShort: string; awayShort: string };
+function parseHw(html: string): HwGame[] {
+  const out: HwGame[] = [];
+  const tokens = [...html.matchAll(/<h2[^>]*>([\s\S]*?)<\/h2>|<div class="gamePlanGame/g)];
+  let day: [number, number, number] | null = null;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t[1] !== undefined) {
+      const m = /(\d{2})\.(\d{2})\.(\d{4})/.exec(t[1]);
+      day = m ? [+m[3], +m[2], +m[1]] : null;
+      continue;
+    }
+    const block = html.slice(t.index!, i + 1 < tokens.length ? tokens[i + 1].index! : t.index! + 6000);
+    const h = /href="\/([^"]+?)\/spiele\/[^"]*?-(\d{8})-(\d+)"/.exec(block);
+    if (!h) continue;
+    const names = [...block.matchAll(/class="text-wrap[^"]*\blg:block hidden">([^<]*)</g)].map((x) => unhtml(x[1]));
+    const shorts = [...block.matchAll(/class="text-wrap[^"]*\bblock lg:hidden">([^<]*)</g)].map((x) => unhtml(x[1]));
+    if (names.length < 2) continue;
+    const sc = /min-w-\[54px\][^>]*>\s*<span[^>]*>([\d-]+)<\/span>\s*<span[^>]*>:<\/span>\s*<span[^>]*>([\d-]+)<\/span>/.exec(block);
+    const tm = /<time datetime="([^"]+)"/.exec(block);
+    let date = tm?.[1];
+    if (!date) {
+      const hm = /(\d{1,2}):(\d{2})\s*</.exec(block);
+      const ds = h[2];
+      const [y, mo, d] = day ?? [+ds.slice(0, 4), +ds.slice(4, 6), +ds.slice(6, 8)];
+      date = berlin(y, mo, d, hm ? +hm[1] : 19, hm ? +hm[2] : 30);
+    }
+    const live = /bg-surface-error/.test(block);
+    const liveBits = [...block.matchAll(/text-text-error">([^<]*)</g)].map((x) => x[1].replace(/,\s*$/, "").trim()).filter(Boolean);
+    const per = liveBits.find((b) => /^D\d|^OT|^PS|^P$/.test(b)) ?? "";
+    const min = liveBits.find((b) => /'/.test(b)) ?? "";
+    const perDe = per.replace(/^D(\d)/, "$1. Drittel").replace(/^OT/, "Verl.").replace(/^PS/, "Penaltys");
+    out.push({
+      gid: h[3], lg: h[1], date, home: names[0], away: names[1], homeShort: shorts[0] ?? names[0], awayShort: shorts[1] ?? names[1],
+      hs: sc && sc[1] !== "-" ? sc[1] : undefined, as: sc && sc[2] !== "-" ? sc[2] : undefined, live,
+      detail: live ? [perDe, min].filter(Boolean).join(" ") : "",
+    });
+  }
+  return out;
+}
+
+/// Alle Spiele einer HockeyWeb-Liga (Spielplan + Ergebnisse der Saison)
+async function hwGames(path: string): Promise<HwGame[]> {
+  const [plan, res] = await Promise.all([
+    cached("hwplan:" + path, 10 * 60_000, () => getText(HW + path + "/spielplan")),
+    cached("hwres:" + path, 60_000, () => getText(HW + path + "/ergebnisse")),
+  ]);
+  const games = new Map<string, HwGame>();
+  for (const g of parseHw(plan ?? "")) games.set(g.gid, g);
+  for (const g of parseHw(res ?? "")) games.set(g.gid, { ...games.get(g.gid), ...g });
+  return [...games.values()];
+}
+
+type Side = { id?: string; n: string; full?: string; score?: string; win?: boolean };
+type DayMatch = { id: string; sport: string; comp: string; date: string; state: string; detail: string; a: Side; b: Side;
+  prio: number; lg?: string; eid?: string; venue?: string; L: string };
+
+async function day(l: string, d: string, name: string) {
+  if (!/^\d{8}$/.test(d)) throw new Error("Datum");
+  const past = d < ymd(new Date());
+  if (l.startsWith("hw/")) {
+    const path = l.slice(3);
+    const out: DayMatch[] = [];
+    for (const g of await hwGames(path)) {
+      const local = new Date(Date.parse(g.date) + 3600_000).toISOString().slice(0, 10).replace(/-/g, "");
+      if (local !== d) continue;
+      const done = g.hs !== undefined && !g.live;
+      const state = g.live ? "in" : done ? "post" : Date.parse(g.date) < Date.now() ? "post" : "pre";
+      const hs = Number(g.hs), as = Number(g.as);
+      out.push({ id: "hw" + g.gid, sport: "ih", comp: name || path, date: g.date, state, detail: state === "post" ? "Ende" : g.detail,
+        prio: 0, lg: l, L: l,
+        a: { id: g.home, n: g.homeShort, full: g.home, score: state === "pre" ? undefined : g.hs, win: done && hs > as },
+        b: { id: g.away, n: g.awayShort, full: g.away, score: state === "pre" ? undefined : g.as, win: done && as > hs } });
+    }
+    return { at: new Date().toISOString(), matches: out };
+  }
+  const kind = l.split("/")[0], sport = ESPN_SPORT[kind];
+  if (!sport || !/^[a-z]+\/[a-z0-9_.]+$/.test(l)) return { at: new Date().toISOString(), matches: [] };
+  const j: any = await cached("day:" + l + ":" + d, past ? 24 * 3600_000 : 60_000, () => getJson(ESPN + l + "/scoreboard?limit=100&dates=" + d));
+  const out: DayMatch[] = [];
+  for (const ev of j?.events ?? []) {
+    const c = ev.competitions?.[0];
+    if (!c) continue;
+    const home = c.competitors.find((x: any) => x.homeAway === "home") ?? c.competitors[0];
+    const away = c.competitors.find((x: any) => x.homeAway === "away") ?? c.competitors[1];
+    if (!home?.team || !away?.team) continue;
+    const st = c.status ?? ev.status;
+    const state = st?.type?.state ?? "pre";
+    const side = (t: any): Side => ({ id: String(t.team.id), n: sport === "fb" ? de(t.team.displayName) : (t.team.shortDisplayName || t.team.displayName),
+      full: t.team.displayName, win: t.winner === true, score: state === "pre" ? undefined : String(t.score ?? "") });
+    const detail = sport === "fb" ? fbDetail(st)
+      : state === "in" ? (st?.type?.shortDetail ?? "live")
+      : state === "post" ? (/OT|SO/.test(st?.type?.shortDetail ?? "") ? "n. V." : "Ende") : "";
+    out.push({ id: "s" + ev.id, sport, comp: name || l, date: ev.date, state, detail, prio: 0,
+      lg: sport === "fb" ? l.split("/")[1] : l, eid: String(ev.id), venue: c.venue?.fullName, a: side(home), b: side(away), L: l });
+  }
+  return { at: new Date().toISOString(), matches: out };
+}
+
+type H2HGame = { id?: string; date: string; h: Side; a: Side; comp?: string };
+
+/// Gespielte Spiele eines ESPN-Teams in diesem Wettbewerb (Saison leer = laufende)
+async function espnSchedule(l: string, team: string, season?: number): Promise<H2HGame[]> {
+  const q = season ? "?season=" + season : "";
+  const j: any = await cached("sched:" + l + ":" + team + q, season ? 24 * 3600_000 : 30 * 60_000,
+    () => getJson(ESPN + l + "/teams/" + team + "/schedule" + q));
+  const sport = ESPN_SPORT[l.split("/")[0]];
+  return (j?.events ?? []).filter((e: any) => e.competitions?.[0]?.status?.type?.completed).map((e: any) => {
+    const cs = e.competitions[0].competitors ?? [];
+    const home = cs.find((c: any) => c.homeAway === "home") ?? cs[0], away = cs.find((c: any) => c.homeAway === "away") ?? cs[1];
+    const side = (c: any): Side => ({ id: String(c?.team?.id ?? c?.id ?? ""),
+      n: sport === "fb" ? de(c?.team?.displayName ?? "") : (c?.team?.shortDisplayName || c?.team?.displayName || ""),
+      score: String(c?.score?.displayValue ?? c?.score?.value ?? c?.score ?? ""), win: c?.winner === true });
+    return { id: "s" + e.id, date: e.date, h: side(home), a: side(away) };
+  });
+}
+
+async function h2h(l: string, a: string, b: string) {
+  let games: H2HGame[] = [];
+  let older: H2HGame[] = [];
+  if (l.startsWith("hw/")) {
+    games = (await hwGames(l.slice(3))).filter((g) => g.hs !== undefined && !g.live).map((g) => {
+      const hs = Number(g.hs), as = Number(g.as);
+      return { id: "hw" + g.gid, date: g.date, h: { id: g.home, n: g.homeShort, score: g.hs, win: hs > as },
+        a: { id: g.away, n: g.awayShort, score: g.as, win: as > hs } };
+    });
+  } else if (/^[a-z]+\/[a-z0-9_.]+$/.test(l) && ESPN_SPORT[l.split("/")[0]]) {
+    const [ga, gb] = await Promise.all([espnSchedule(l, a), espnSchedule(l, b)]);
+    const seen = new Set<string>();
+    games = [...ga, ...gb].filter((g) => !seen.has(g.id!) && seen.add(g.id!));
+    // Direkte Duelle auch aus den 2 vorigen Saisons
+    const year = new Date().getUTCFullYear();
+    const prev = await Promise.all([year - 1, year - 2].map((y) => espnSchedule(l, a, y).catch(() => [] as H2HGame[])));
+    older = prev.flat();
+  } else {
+    return { lastA: [], lastB: [], duels: [] };
+  }
+  const newest = (x: H2HGame, y: H2HGame) => Date.parse(y.date) - Date.parse(x.date);
+  const has = (g: H2HGame, t: string) => g.h.id === t || g.a.id === t;
+  const all = [...games].sort(newest);
+  const seen = new Set<string>();
+  const duels = [...games, ...older].filter((g) => has(g, a) && has(g, b)).sort(newest)
+    .filter((g) => !seen.has(g.id ?? g.date) && seen.add(g.id ?? g.date)).slice(0, 10);
+  return { lastA: all.filter((g) => has(g, a)).slice(0, 10), lastB: all.filter((g) => has(g, b)).slice(0, 10), duels };
+}
+
+/// HockeyWeb-Tabelle: Aufbau der Seite noch unbekannt – erst einen Ausschnitt in die Logs schreiben (Etappe 2)
+async function hwTable(l: string) {
+  const path = l.slice(3);
+  if (!cache.has("hwtabdiag:" + path)) {
+    cache.set("hwtabdiag:" + path, { at: Date.now(), val: true });
+    try {
+      const html = (await getText(HW + path + "/tabelle")).replace(/<script[\s\S]*?<\/script>/g, "").replace(/<svg[\s\S]*?<\/svg>/g, "<svg/>");
+      const at = Math.max(0, html.indexOf("Selb") - 3000);
+      console.log("HWTABLE", path, html.length, at, html.slice(at, at + 6000));
+    } catch (e) { console.log("HWTABLE", path, String(e)); }
+  }
+  return { l, groups: [], zones: [], form: {} };
+}
+
+// ============================================================
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   const url = new URL(req.url);
   const what = url.pathname.split("/").filter(Boolean).pop() ?? "";
-  if (!["match", "table", "teams"].includes(what)) return new Response("Unbekannte Abfrage", { status: 404, headers: cors });
+  if (!["match", "table", "teams", "day", "h2h"].includes(what)) return new Response("Unbekannte Abfrage", { status: 404, headers: cors });
   if (!(await keyOk(req.headers.get("x-kueche-key"))) && !(await userOk(req.headers.get("authorization")))) {
     return new Response("Kein Zugang", { status: 401, headers: cors });
   }
@@ -314,6 +491,9 @@ Deno.serve(async (req) => {
   try {
     body = what === "match" ? await match(q.get("lg") ?? "", q.get("id") ?? "")
       : what === "teams" ? await teamLogos(q.get("l") ?? "")
+      : what === "day" ? await day(q.get("l") ?? "", q.get("d") ?? "", q.get("n") ?? "")
+      : what === "h2h" ? await h2h(q.get("l") ?? "", q.get("a") ?? "", q.get("b") ?? "")
+      : (q.get("l") ?? "").startsWith("hw/") ? await hwTable(q.get("l") ?? "")
       : await table(q.get("l") ?? "");
   } catch (e) {
     return new Response(JSON.stringify({ error: String(e) }), { status: 400, headers: { ...cors, "Content-Type": "application/json" } });
