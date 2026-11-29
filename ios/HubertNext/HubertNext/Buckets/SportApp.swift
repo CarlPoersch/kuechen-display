@@ -90,6 +90,7 @@ struct SportColumn<Content: View>: View {
         NavigationStack(path: $path) {
             content()
                 .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) { Button("Schließen", action: close) }
                 }
@@ -143,20 +144,21 @@ enum SportGrouping {
             SportGroup(id: k, comp: SportBucket.leagueName(k) != k ? SportBucket.leagueName(k) : (v.first?.comp ?? k), sport: v.first?.sport ?? "fb",
                        matches: v.sorted { $0.start < $1.start })
         }
-        func rank(_ g: SportGroup) -> Int {
-            if follows.contains(where: { $0.isLeague && $0.ref == g.id }) || g.matches.contains(where: { SportBucket.isFav($0, follows) }) { return 0 }
-            if g.id.contains("ger") || g.id.hasPrefix("hw/") { return 1 }
-            return 2
+        // Favoriten zuerst, dann in der Reihenfolge des Katalogs (Bundesliga, 2. Bundesliga, … wie Flashscore nach Bedeutung)
+        func fav(_ g: SportGroup) -> Bool {
+            follows.contains { $0.isLeague && $0.ref == g.id } || g.matches.contains { SportBucket.isFav($0, follows) }
         }
+        let catalog = FeedService.shared.catalog
         return groups.sorted { a, b in
-            let ra = rank(a), rb = rank(b)
-            if ra != rb { return ra < rb }
+            let fa = fav(a), fb = fav(b)
+            if fa != fb { return fa }
+            let oa = SportPick.order(a.id, catalog), ob = SportPick.order(b.id, catalog)
+            if oa != ob { return oa < ob }
             return (a.matches.first?.start ?? .distantFuture) < (b.matches.first?.start ?? .distantFuture)
         }
     }
 }
 
-/// Gewählte Sportart: Standard ist die Sportart des ersten Favoriten, sonst Fußball (Carl, 29.11.)
 enum SportPick {
     static func standard(_ follows: [SportFollow]) -> String { follows.first?.sport ?? "fb" }
     static func date(_ day: Int) -> Date { Calendar.current.date(byAdding: .day, value: day, to: Date()) ?? Date() }
@@ -189,14 +191,20 @@ enum SportPick {
         return min(a, b)
     }
 
-    /// "all" = alle Sportarten (nur unter Live)
+    /// Reihenfolge der Wettbewerbe wie im Katalog (Bundesliga vor 2. Bundesliga …)
+    static func order(_ id: String, _ catalog: [SportCatalog]) -> Int {
+        catalog.flatMap { $0.leagues.map(\.id) }.firstIndex(of: id) ?? 999
+    }
+
+    /// "all" = alle Sportarten
     static func leagues(_ sport: String, _ catalog: [SportCatalog]) -> [String] {
         if sport == "all" { return catalog.flatMap { $0.leagues.map(\.id) } }
         return catalog.first { $0.id == sport }?.leagues.map(\.id) ?? []
     }
 }
 
-/// Auswahl der Sportart als Dropdown im Titel (wie Flashscore „Tennis ▼“)
+/// Auswahl der Sportart als Dropdown (wie Flashscore „Tennis ▼“) – als eigener Knopf über der Tageszeile,
+/// nicht in der Titelleiste (dort war er auf dem iPad unsichtbar, 29.11.)
 struct SportPickerTitle: View {
     let catalog: [SportCatalog]
     @Binding var sport: String
@@ -212,9 +220,12 @@ struct SportPickerTitle: View {
         } label: {
             HStack(spacing: 6) {
                 Text(sport == "all" ? "Alle Sportarten" : (SportBucket.emoji[sport] ?? "") + " " + (SportBucket.sportName[sport] ?? sport))
-                    .font(.headline).foregroundColor(.primary)
-                Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundColor(Theme.secondary)
+                    .font(.title3.weight(.bold)).foregroundColor(.primary)
+                Image(systemName: "chevron.down").font(.subheadline.weight(.bold)).foregroundColor(Theme.accent)
             }
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .accessibilityLabel("Sportart wählen")
     }
@@ -239,7 +250,6 @@ struct SportDayStrip: View {
             .onChange(of: day) { d in withAnimation { proxy.scrollTo(d, anchor: .center) } }
         }
         .padding(.top, 4)
-        .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
     }
 
@@ -312,6 +322,7 @@ struct SportAllGamesView: View {
                     }
                 }
                 let groups = SportGrouping.groups(games, follows)
+                    .sorted { SportPick.order($0.id, feed.catalog) < SportPick.order($1.id, feed.catalog) }
                 let mine = groups.filter { g in follows.contains { $0.isLeague && $0.ref == g.id } || g.matches.contains { SportBucket.isFav($0, follows) } }
                 let rest = groups.filter { g in !mine.contains { $0.id == g.id } }
                 if !mine.isEmpty { Section(header: Text("Meine Wettbewerbe")) { ForEach(mine) { compRow($0) } } }
@@ -319,11 +330,12 @@ struct SportAllGamesView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .safeAreaInset(edge: .top, spacing: 0) { SportDayStrip(day: $day) }
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                SportPickerTitle(catalog: feed.catalog, sport: Binding(get: { current }, set: { sport = $0 }))
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                SportPickerTitle(catalog: feed.catalog, sport: Binding(get: { current }, set: { sport = $0 }), allowAll: true)
+                SportDayStrip(day: $day)
             }
+            .background(.bar)
         }
         .task { if feed.catalog.isEmpty { await feed.loadCatalog() } }
         .refreshing(id: key + "@\(day)", every: { SportPick.interval(leagues, day: day) }) {
@@ -337,6 +349,7 @@ struct SportAllGamesView: View {
             HStack(spacing: 12) {
                 Text(SportBucket.emoji[g.sport] ?? "🏆").frame(width: 28)
                 Text(g.comp).lineLimit(1)
+                if current == "all" { Text(SportBucket.sportName[g.sport] ?? "").font(.caption).foregroundColor(Theme.secondary) }
                 Spacer(minLength: 6)
                 SportCounts(live: g.matches.filter(\.isLive).count, total: g.matches.count)
             }
@@ -436,11 +449,11 @@ struct SportGamesList: View {
                     proxy.scrollTo("tag0", anchor: .top)
                 }
         }
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                if mode == .live {
-                    SportPickerTitle(catalog: feed.catalog, sport: Binding(get: { current }, set: { sport = $0 }), allowAll: true)
-                }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if mode == .live {
+                SportPickerTitle(catalog: feed.catalog, sport: Binding(get: { current }, set: { sport = $0 }), allowAll: true)
+                    .background(.bar)
+                    .overlay(alignment: .bottom) { Divider() }
             }
         }
         .task { if feed.catalog.isEmpty { await feed.loadCatalog() } }
