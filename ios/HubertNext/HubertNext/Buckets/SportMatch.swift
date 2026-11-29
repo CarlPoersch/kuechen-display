@@ -85,33 +85,38 @@ struct MatchDetailView: View {
             } else if detail == nil && table == nil && !hasH2H {
                 ProgressView().frame(maxWidth: .infinity)
             } else {
-                if tabs.count > 1 {
-                    Picker("", selection: Binding(get: { current ?? .ticker }, set: { tab = $0 })) {
-                        ForEach(tabs, id: \.self) { Text(title($0)).tag($0) }
-                    }
-                    .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                }
-                switch current {
-                case .ticker?: if let d = detail { ticker(d) }
-                case .lineup?: if let d = detail { lineups(d) }
-                case .stats?: if let d = detail { stats(d) }
-                case .h2h?: if let h = h2h { h2hSections(h) }
-                case .table?: tableTab
-                case nil:
-                    Section { Text(live.state == "pre" ? "Noch keine Infos zum Spiel" : "Keine Details verfügbar").foregroundColor(Theme.secondary) }
-                }
-                if let d = detail, d.venue != nil || d.ref != nil {
-                    Section {
-                        if let v = d.venue { Label(v, systemImage: "mappin.and.ellipse") }
-                        if let r = d.ref { Label("Schiedsrichter: " + r, systemImage: "person") }
-                    }
-                }
+                tabbed
             }
         }
         .listStyle(.insetGrouped)
         .navigationTitle(live.comp)
         .navigationBarTitleDisplayMode(.inline)
         .refreshing(every: { live.isLive ? 30 : 600 }) { await load() }
+    }
+
+    /// Fußball und Spiele mit H2H/Tabelle: Reiter wie Flashscore (eigene Eigenschaft, damit der Compiler schnell bleibt)
+    @ViewBuilder private var tabbed: some View {
+        if tabs.count > 1 {
+            Picker("", selection: Binding(get: { current ?? .ticker }, set: { tab = $0 })) {
+                ForEach(tabs, id: \.self) { Text(title($0)).tag($0) }
+            }
+            .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+        }
+        switch current {
+        case .ticker?: if let d = detail { ticker(d) }
+        case .lineup?: if let d = detail { lineups(d) }
+        case .stats?: if let d = detail { stats(d) }
+        case .h2h?: if let h = h2h { h2hSections(h) }
+        case .table?: tableTab
+        case nil:
+            Section { Text(live.state == "pre" ? "Noch keine Infos zum Spiel" : "Keine Details verfügbar").foregroundColor(Theme.secondary) }
+        }
+        if let d = detail, d.venue != nil || d.ref != nil {
+            Section {
+                if let v = d.venue { Label(v, systemImage: "mappin.and.ellipse") }
+                if let r = d.ref { Label("Schiedsrichter: " + r, systemImage: "person") }
+            }
+        }
     }
 
     private func load() async {
@@ -531,8 +536,8 @@ struct H2HRow: View {
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 4) {
-                Text(game.h.score ?? "-")
-                Text(game.a.score ?? "-")
+                Text(game.h.score.flatMap { $0.isEmpty ? nil : $0 } ?? "-")
+                Text(game.a.score.flatMap { $0.isEmpty ? nil : $0 } ?? "-")
             }
             .font(.subheadline.monospacedDigit().weight(.semibold))
             let r = game.result(for: team)
