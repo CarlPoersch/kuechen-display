@@ -58,7 +58,6 @@
    "use": [
     4,
     6,
-    10,
     1
    ]
   },
@@ -72,8 +71,7 @@
   {
    "text": "Zucker in der Pfanne mit 1 EL Wasser hell karamellisieren.",
    "use": [
-    5,
-    10
+    5
    ]
   },
   {

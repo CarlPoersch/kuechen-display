@@ -53,7 +53,7 @@
    ]
   },
   {
-   "text": "Zwiebel in etwas Butter andünsten, Gemüse zugeben und kurz mitdünsten.",
+   "text": "Zwiebel in etwas Butter andünsten, Gemüse (Suppengrün) zugeben und kurz mitdünsten.",
    "minutes": 5,
    "use": [
     2,
@@ -65,7 +65,6 @@
    "minutes": 20,
    "use": [
     3,
-    1,
     0
    ]
   },
@@ -78,16 +77,14 @@
    "use": [
     4,
     5,
-    6,
-    1
+    6
    ]
   },
   {
    "text": "Würstchen in Scheiben schneiden und in der Suppe erwärmen.",
    "minutes": 5,
    "use": [
-    7,
-    1
+    7
    ]
   },
   {

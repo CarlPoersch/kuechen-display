@@ -91,7 +91,6 @@
   {
    "text": "Fleisch herausnehmen, trocken tupfen und salzen. Marinade durch ein Sieb gießen, Gemüse (Zwiebeln, Karotte, Sellerieknolle) aufheben.",
    "use": [
-    1,
     4,
     5,
     6,
@@ -118,7 +117,6 @@
    "text": "Fleisch warm stellen. Sauce durch ein Sieb streichen, Printen hineinbröseln, Rosinen und Sirup zugeben und sämig einkochen.",
    "minutes": 10,
    "use": [
-    1,
     13,
     12,
     14,

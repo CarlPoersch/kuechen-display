@@ -1,0 +1,214 @@
+{
+ "id": "chili-sin-carne-wraps",
+ "title": "Chili sin Carne Wraps mit roten Linsen",
+ "icon": "🌯",
+ "cuisine": "Mexikanisch",
+ "servings": 4,
+ "time": "ca. 40 Min.",
+ "ingredients": [
+  {
+   "group": "Chili"
+  },
+  {
+   "amount": "150 g",
+   "name": "rote Linsen"
+  },
+  {
+   "amount": "1",
+   "name": "Zwiebel"
+  },
+  {
+   "amount": "2",
+   "name": "Knoblauchzehen"
+  },
+  {
+   "amount": "1",
+   "name": "rote Paprika"
+  },
+  {
+   "amount": "2 EL",
+   "name": "Olivenöl"
+  },
+  {
+   "amount": "2 EL",
+   "name": "Tomatenmark"
+  },
+  {
+   "amount": "1 Dose (400 g)",
+   "name": "stückige Tomaten"
+  },
+  {
+   "amount": "400 ml",
+   "name": "Gemüsebrühe"
+  },
+  {
+   "amount": "1 Dose (240 g abgetropft)",
+   "name": "Kidneybohnen"
+  },
+  {
+   "amount": "1 kleine Dose (140 g abgetropft)",
+   "name": "Mais"
+  },
+  {
+   "amount": "2 TL",
+   "name": "Kreuzkümmel"
+  },
+  {
+   "amount": "2 TL",
+   "name": "Paprikapulver edelsüß"
+  },
+  {
+   "amount": "1 TL",
+   "name": "geräuchertes Paprikapulver"
+  },
+  {
+   "amount": "1 TL",
+   "name": "Oregano"
+  },
+  {
+   "amount": "½–1 TL",
+   "name": "Chiliflocken"
+  },
+  {
+   "amount": "1",
+   "name": "Limette"
+  },
+  {
+   "amount": "",
+   "name": "Salz"
+  },
+  {
+   "amount": "",
+   "name": "Pfeffer"
+  },
+  {
+   "group": "Wraps & Toppings"
+  },
+  {
+   "amount": "8 (ca. 25 cm)",
+   "name": "Weizentortillas"
+  },
+  {
+   "amount": "¼",
+   "name": "Eisbergsalat"
+  },
+  {
+   "amount": "1",
+   "name": "Avocado"
+  },
+  {
+   "amount": "200 g",
+   "name": "Schmand"
+  },
+  {
+   "amount": "100 g",
+   "name": "Cheddar, gerieben"
+  },
+  {
+   "group": "Optional"
+  },
+  {
+   "amount": "",
+   "name": "frischer Koriander"
+  },
+  {
+   "amount": "",
+   "name": "Jalapeños"
+  }
+ ],
+ "steps": [
+  {
+   "text": "Zwiebel und Knoblauch fein hacken, Paprika würfeln. Linsen in einem Sieb abspülen, bis das Wasser klar ist.",
+   "use": [
+    1,
+    2,
+    3,
+    0
+   ]
+  },
+  {
+   "text": "Öl in einem großen Topf erhitzen, Zwiebel darin glasig andünsten.",
+   "minutes": 3,
+   "use": [
+    4,
+    1
+   ]
+  },
+  {
+   "text": "Knoblauch, Paprika, Tomatenmark und alle Gewürze (Kreuzkümmel, Paprikapulver edelsüß, geräuchertes Paprikapulver, Oregano, Chiliflocken) dazugeben und unter Rühren anrösten – so werden die Gewürze intensiver.",
+   "minutes": 2,
+   "use": [
+    2,
+    3,
+    5,
+    10,
+    11,
+    12,
+    13,
+    14
+   ]
+  },
+  {
+   "text": "Linsen, Tomaten und Brühe einrühren. Offen leise köcheln lassen und ab und zu umrühren, bis die Linsen zerfallen und das Chili dick ist. Es muss richtig dick sein, sonst weicht der Wrap durch.",
+   "minutes": 15,
+   "use": [
+    0,
+    6,
+    7
+   ]
+  },
+  {
+   "text": "Kidneybohnen und Mais abspülen, unterrühren und mitwärmen.",
+   "minutes": 3,
+   "use": [
+    8,
+    9
+   ]
+  },
+  {
+   "text": "Mit Salz, Pfeffer und dem Saft einer halben Limette abschmecken.",
+   "use": [
+    16,
+    17,
+    15
+   ]
+  },
+  {
+   "text": "Salat in feine Streifen schneiden. Avocado in Scheiben schneiden und mit dem restlichen Limettensaft beträufeln.",
+   "use": [
+    19,
+    20,
+    15
+   ]
+  },
+  {
+   "text": "Tortillas in einer trockenen Pfanne von jeder Seite kurz erwärmen, damit sie beim Falten nicht reißen.",
+   "minutes": 1,
+   "use": [
+    18
+   ]
+  },
+  {
+   "text": "Schmand auf die Tortillas streichen, Chili in die Mitte geben, Salat, Avocado und Cheddar darauf verteilen. Unten einschlagen, seitlich zusammenrollen und sofort essen. Vegan: Sojajoghurt statt Schmand, Cheddar weglassen.",
+   "use": [
+    21,
+    18,
+    19,
+    20,
+    22
+   ]
+  }
+ ],
+ "cat": "Hauptgericht",
+ "diet": "vegetarisch",
+ "level": "einfach",
+ "min": 40,
+ "nutri": {
+  "kcal": 610,
+  "p": 27,
+  "kh": 50,
+  "z": 11,
+  "f": 34,
+  "bs": 15
+ }
+}

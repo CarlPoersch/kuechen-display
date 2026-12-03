@@ -48,9 +48,14 @@ def strong(k, w):
     return w == k or stem(w) == stem(k) or (len(k) >= 4 and w.endswith(k))
 
 
+# Füllwörter im Schritttext nie als Wortende einer Zutat werten („der“ ≠ Korian-der)
+FUNC = set("der die das den dem des ein eine einen einem einer und mit bis bei auf aus nun dann ist sie ihn man mal gut "
+           "noch nur wie was wer wir ihr uns vor zum zur von für hin her aber oder etwa sehr".split())
+
+
 def weak(k, w):
     ks = stem(k)
-    return ((len(w) >= 3 and k.endswith(w) and len(w) >= max(3, len(k) // 3))
+    return ((len(w) >= 3 and w not in FUNC and k.endswith(w) and len(w) >= max(3, len(k) // 3))
             or (w == "öl" and k.endswith("öl"))
             or (len(ks) >= 5 and w.startswith(ks)))
 

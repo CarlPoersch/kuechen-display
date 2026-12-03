@@ -15,3 +15,21 @@ R("ramen-erdnuss-kokos", "Cremige Ramen mit Erdnuss & Kokos", "🍜", "Japanisch
    "Ramen-Nudeln dazugeben und erhitzen. @2",
    "Erst die Brühe in Schalen verteilen, dann Nudeln und Gemüse daraufsetzen. Mit Frühlingszwiebeln, halbierten Eiern und Sesam toppen, nach Geschmack Chili oder Chiliöl dazu. Ein Spritzer Limettensaft passt auch."],
   cat="Hauptgericht", level="einfach", source="https://www.foodwerk-blog.de/cremige-ramen-mit-erdnuss-kokos/")
+
+R("chili-sin-carne-wraps", "Chili sin Carne Wraps mit roten Linsen", "🌯", "Mexikanisch", 4, "ca. 40 Min.",
+  ["#Chili", "150 g|rote Linsen", "1|Zwiebel", "2|Knoblauchzehen", "1|rote Paprika", "2 EL|Olivenöl", "2 EL|Tomatenmark",
+   "1 Dose (400 g)|stückige Tomaten", "400 ml|Gemüsebrühe", "1 Dose (240 g abgetropft)|Kidneybohnen",
+   "1 kleine Dose (140 g abgetropft)|Mais", "2 TL|Kreuzkümmel", "2 TL|Paprikapulver edelsüß", "1 TL|geräuchertes Paprikapulver",
+   "1 TL|Oregano", "½–1 TL|Chiliflocken", "1|Limette", "|Salz", "|Pfeffer",
+   "#Wraps & Toppings", "8 (ca. 25 cm)|Weizentortillas", "¼|Eisbergsalat", "1|Avocado", "200 g|Schmand", "100 g|Cheddar, gerieben",
+   "#Optional", "|frischer Koriander", "|Jalapeños"],
+  ["Zwiebel und Knoblauch fein hacken, Paprika würfeln. Linsen in einem Sieb abspülen, bis das Wasser klar ist.",
+   "Öl in einem großen Topf erhitzen, Zwiebel darin glasig andünsten. @3",
+   "Knoblauch, Paprika, Tomatenmark und alle Gewürze dazugeben und unter Rühren anrösten – so werden die Gewürze intensiver. @2",
+   "Linsen, Tomaten und Brühe einrühren. Offen leise köcheln lassen und ab und zu umrühren, bis die Linsen zerfallen und das Chili dick ist. Es muss richtig dick sein, sonst weicht der Wrap durch. @15",
+   "Kidneybohnen und Mais abspülen, unterrühren und mitwärmen. @3",
+   "Mit Salz, Pfeffer und dem Saft einer halben Limette abschmecken.",
+   "Salat in feine Streifen schneiden. Avocado in Scheiben schneiden und mit dem restlichen Limettensaft beträufeln.",
+   "Tortillas in einer trockenen Pfanne von jeder Seite kurz erwärmen, damit sie beim Falten nicht reißen. @1",
+   "Schmand auf die Tortillas streichen, Chili in die Mitte geben, Salat, Avocado und Cheddar darauf verteilen. Unten einschlagen, seitlich zusammenrollen und sofort essen. Vegan: Sojajoghurt statt Schmand, Cheddar weglassen."],
+  cat="Hauptgericht", level="einfach")

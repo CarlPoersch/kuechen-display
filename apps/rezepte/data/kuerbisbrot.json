@@ -62,9 +62,7 @@
   {
    "text": "Zugedeckt an einem warmen Ort gehen lassen, bis er sich verdoppelt hat.",
    "minutes": 45,
-   "use": [
-    0
-   ]
+   "use": []
   },
   {
    "text": "Zu einem Laib formen, in Kürbiskernen wälzen und noch einmal gehen lassen.",
@@ -76,9 +74,7 @@
   {
    "text": "Bei 210 °C backen, bis das Brot beim Klopfen hohl klingt.",
    "minutes": 35,
-   "use": [
-    0
-   ]
+   "use": []
   }
  ],
  "cat": "Backen",
